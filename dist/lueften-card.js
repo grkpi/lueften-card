@@ -1,0 +1,665 @@
+/*
+ * Lüften Card for Home Assistant
+ * https://github.com/grkpi/lueften-card
+ *
+ * Shows in which rooms airing out helps right now: compares the absolute
+ * humidity inside with the outside air. Rooms, floors, sensors and window
+ * contacts are taken from Home Assistant (areas, floors, labels, devices).
+ * No external libraries.
+ */
+(function () {
+  'use strict';
+
+  const VERSION = '0.1.0';
+  const CARD = 'lueften-card';
+  const EDITOR = 'lueften-card-editor';
+
+  const DEFAULTS = {
+    title: '',
+    labels_room: ['raumklima', 'room_climate'],
+    labels_basement: ['kellerklima', 'basement_climate'],
+    labels_bathroom: ['badklima', 'bathroom_climate'],
+    labels_wall: ['wandklima', 'wall_climate'],
+    labels_outdoor: ['aussenklima', 'outdoor_climate'],
+    labels_opening: ['open2outside'],
+    limit_room: 60,
+    limit_basement: 65,
+    limit_bathroom: 70,
+    limit_wall: 70,
+    urgent_above: 5,
+    min_difference: 1,
+    min_difference_entity: '',
+    airing_enough_minutes: 10,
+    clearly_drier_above: 2
+  };
+
+  const TEXT = {
+    de: {
+      title: 'Lüften',
+      subtitle: 'Wo steckt gerade zu viel Feuchtigkeit im Haus?',
+      outside: 'Referenz draußen',
+      ok: 'Alles gut',
+      one: 'Raum jetzt lüften',
+      many: 'Räume jetzt lüften',
+      okText: 'Kein Raum ist zu feucht, oder draußen ist die Luft gerade nicht trockener.',
+      urgentCount: (n) => `Davon ${n} dringend. `,
+      airText: 'Draußen ist die Luft deutlich trockener. Zehn Minuten Stoßlüften helfen am meisten.',
+      airLow: 'Draußen ist die Luft etwas trockener. Lüften hilft, wirkt aber langsam.',
+      ranking: 'Größter Effekt zuerst',
+      urgent: 'dringend',
+      possible: 'möglich',
+      inside: 'innen',
+      marker: 'Blaue Marke = Feuchte draußen',
+      house: 'Das Haus im Querschnitt',
+      st3: 'Dringend',
+      st2: 'Lüften lohnt',
+      st1: 'Beobachten',
+      st0: 'Alles gut',
+      noFloor: 'Ohne Etage',
+      wall: 'Wand',
+      pct: (n) => `${n} %`,
+      pctSign: ' %',
+      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange.`,
+      eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
+      eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label.',
+      eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
+      eNoArea: 'Ohne Bereich',
+      eNoTemp: 'Ohne Temperatur'
+    },
+    en: {
+      title: 'Lüften',
+      subtitle: 'Where is there too much moisture in the house right now?',
+      outside: 'Outdoor reference',
+      ok: 'All good',
+      one: 'room to air out now',
+      many: 'rooms to air out now',
+      okText: 'No room is too humid, or the air outside is not drier right now.',
+      urgentCount: (n) => `${n} of them urgent. `,
+      airText: 'The air outside is clearly drier. Ten minutes with the windows wide open helps most.',
+      airLow: 'The air outside is slightly drier. Airing out helps, but slowly.',
+      ranking: 'Biggest effect first',
+      urgent: 'urgent',
+      possible: 'possible',
+      inside: 'inside',
+      marker: 'Blue mark = humidity outside',
+      house: 'The house in cross-section',
+      st3: 'Urgent',
+      st2: 'Worth airing',
+      st1: 'Watch',
+      st0: 'All good',
+      noFloor: 'No floor',
+      wall: 'wall',
+      pct: (n) => `${n}%`,
+      pctSign: '%',
+      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes.`,
+      eNoRooms: 'No humidity sensor carries one of the climate labels.',
+      eNoOutside: 'No humidity sensor carries the outdoor label.',
+      eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
+      eNoArea: 'Without area',
+      eNoTemp: 'Without temperature'
+    }
+  };
+
+  const EDITOR_TEXT = {
+    de: {
+      title: 'Überschrift (leer = „Lüften“)',
+      sec_labels: 'Labels',
+      sec_limits: 'Grenzen relative Feuchte',
+      sec_rules: 'Regeln',
+      labels_room: 'Wohnräume',
+      labels_basement: 'Keller',
+      labels_bathroom: 'Bäder',
+      labels_wall: 'Wandsensoren (kalte Außenwand)',
+      labels_outdoor: 'Außensensor',
+      labels_opening: 'Fenster und Türen nach draußen',
+      limit_room: 'Wohnräume',
+      limit_basement: 'Keller',
+      limit_bathroom: 'Bäder',
+      limit_wall: 'Wandsensoren',
+      urgent_above: 'Dringend ab Punkten über der Grenze',
+      min_difference: 'Mindestabstand innen zu außen (g/m³)',
+      min_difference_entity: 'Mindestabstand aus Helfer (statt fester Zahl)',
+      airing_enough_minutes: 'Fenstersymbol orange ab Minuten',
+      clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)'
+    },
+    en: {
+      title: 'Title (empty = “Lüften”)',
+      sec_labels: 'Labels',
+      sec_limits: 'Relative humidity limits',
+      sec_rules: 'Rules',
+      labels_room: 'Living rooms',
+      labels_basement: 'Basement',
+      labels_bathroom: 'Bathrooms',
+      labels_wall: 'Wall sensors (cold outer wall)',
+      labels_outdoor: 'Outdoor sensor',
+      labels_opening: 'Windows and doors to the outside',
+      limit_room: 'Living rooms',
+      limit_basement: 'Basement',
+      limit_bathroom: 'Bathrooms',
+      limit_wall: 'Wall sensors',
+      urgent_above: 'Urgent from points above the limit',
+      min_difference: 'Minimum difference inside to outside (g/m³)',
+      min_difference_entity: 'Minimum difference from helper (instead of fixed number)',
+      airing_enough_minutes: 'Window icon orange after minutes',
+      clearly_drier_above: '“Clearly drier” from difference (g/m³)'
+    }
+  };
+
+  const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening'];
+  const OPENING_CLASSES = ['window', 'door', 'opening', 'garage_door', 'garage', 'gate'];
+
+  const low = (s) => String(s == null ? '' : s).toLowerCase();
+  const num = (x, d) => (x === '' || x === null || x === undefined || isNaN(parseFloat(x)) ? d : parseFloat(x));
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const langOf = (hass) => String((hass && hass.locale && hass.locale.language) || (hass && hass.language) || 'en');
+  const pick = (table, lang) => table[low(lang).split('-')[0]] || table.en;
+
+  /** Label list from config: array or comma separated string, lower case. */
+  const labelList = (x) => {
+    const a = Array.isArray(x) ? x : String(x == null ? '' : x).split(',');
+    return a.map((s) => low(String(s).trim())).filter(Boolean);
+  };
+
+  /** Absolute humidity in g/m³ (Magnus formula). */
+  const absolute = (t, h) => 216.7 * (h / 100 * 6.112 * Math.exp(17.62 * t / (243.12 + t))) / (273.15 + t);
+
+  /**
+   * Builds the card content as HTML. Pure function of hass, config and time,
+   * so it can be tested outside the browser.
+   * labelNames: optional map label_id -> name (lower case), to match
+   * configured labels by name as well as by id.
+   */
+  function buildHtml(hass, config, now, labelNames) {
+    const H = hass || {};
+    const S = H.states || {};
+    const reg = H.entities || {};
+    const dev = H.devices || {};
+    const areas = H.areas || {};
+    const floors = H.floors || {};
+    const names = labelNames || {};
+    const C = Object.assign({}, DEFAULTS, config || {});
+    const lang = langOf(H);
+    const T = pick(TEXT, lang);
+    now = now || Date.now();
+
+    let nf1 = null;
+    try { nf1 = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }); } catch (e) { nf1 = null; }
+    const f1 = (x) => (isNaN(x) ? '–' : (nf1 ? nf1.format(x) : x.toFixed(1)));
+    const rd = (x) => (isNaN(x) ? '–' : Math.round(x));
+    const info = (id) => (id ? ` data-entity="${esc(id)}"` : '');
+
+    const device = (id) => {
+      const e = reg[id];
+      return (e && e.device_id && dev[e.device_id]) ? dev[e.device_id] : null;
+    };
+    const areaOf = (id) => {
+      const e = reg[id];
+      if (!e) return null;
+      if (e.area_id) return e.area_id;
+      const d = device(id);
+      return (d && d.area_id) ? d.area_id : null;
+    };
+    // Each label counts with its id and, if known, its current name.
+    const expand = (ids) => {
+      const out = [];
+      ids.forEach((l) => { const k = low(l); out.push(k); if (names[k]) out.push(names[k]); });
+      return out;
+    };
+    const ownLabels = (id) => expand((reg[id] && reg[id].labels) || []);
+    const deviceLabels = (id) => { const d = device(id); return expand((d && d.labels) || []); };
+    const labelsOf = (id) => ownLabels(id).concat(deviceLabels(id));
+    const has = (id, list) => labelsOf(id).some((l) => list.includes(l));
+    const isClass = (id, c) => id.startsWith('sensor.') && S[id].attributes && S[id].attributes.device_class === c;
+
+    const gRoom = num(C.limit_room, DEFAULTS.limit_room);
+    const gBasement = num(C.limit_basement, DEFAULTS.limit_basement);
+    const gBath = num(C.limit_bathroom, DEFAULTS.limit_bathroom);
+    const gWall = num(C.limit_wall, DEFAULTS.limit_wall);
+    const types = [
+      { l: labelList(C.labels_wall), g: gWall, wall: true },
+      { l: labelList(C.labels_bathroom), g: gBath },
+      { l: labelList(C.labels_basement), g: gBasement },
+      { l: labelList(C.labels_room), g: gRoom }
+    ];
+    const LA = labelList(C.labels_outdoor);
+    const LL = labelList(C.labels_opening);
+    const DR = num(C.urgent_above, DEFAULTS.urgent_above);
+    const LR = num(C.airing_enough_minutes, DEFAULTS.airing_enough_minutes);
+    const helper = C.min_difference_entity ? S[C.min_difference_entity] : null;
+    const M = num(helper ? helper.state : null, num(C.min_difference, DEFAULTS.min_difference));
+    const CLEAR = num(C.clearly_drier_above, DEFAULTS.clearly_drier_above);
+
+    const tempByDevice = {};
+    const temps = [];
+    Object.keys(S).forEach((k) => {
+      if (!isClass(k, 'temperature') || isNaN(parseFloat(S[k].state))) return;
+      temps.push(k);
+      const d = reg[k] ? reg[k].device_id : null;
+      if (d && !tempByDevice[d]) tempByDevice[d] = k;
+    });
+    const tempOf = (id) => {
+      const e = reg[id];
+      let k = (e && e.device_id) ? tempByDevice[e.device_id] : null;
+      if (!k) {
+        const a = areaOf(id);
+        const own = labelsOf(id);
+        k = a ? temps.find((x) => areaOf(x) === a && labelsOf(x).some((l) => own.includes(l))) : null;
+      }
+      if (!k) return { c: NaN, value: NaN, unit: '' };
+      const value = parseFloat(S[k].state);
+      const unit = (S[k].attributes && S[k].attributes.unit_of_measurement) || '°C';
+      const c = /F/i.test(unit) ? (value - 32) * 5 / 9 : value;
+      return { c: c, value: value, unit: unit };
+    };
+    const tempText = (t) => (isNaN(t.value) ? '–' : rd(t.value) + ' ' + esc(t.unit));
+
+    const outId = LA.length ? Object.keys(S).find((k) => isClass(k, 'humidity') && has(k, LA) && !isNaN(parseFloat(S[k].state))) : null;
+    const gH = outId ? parseFloat(S[outId].state) : NaN;
+    const gT = outId ? tempOf(outId) : { c: NaN, value: NaN, unit: '' };
+    const G = absolute(gT.c, gH);
+
+    const isOpen = (k) => {
+      if (k.startsWith('binary_sensor.')) return S[k].state === 'on';
+      if (k.startsWith('cover.')) return ['open', 'opening', 'closing'].includes(S[k].state);
+      return false;
+    };
+    const airs = (k) => {
+      if (ownLabels(k).some((l) => LL.includes(l))) return true;
+      if (!deviceLabels(k).some((l) => LL.includes(l))) return false;
+      return OPENING_CLASSES.includes(S[k].attributes && S[k].attributes.device_class);
+    };
+    const openSince = {};
+    if (LL.length) {
+      Object.keys(S).filter((k) => isOpen(k) && airs(k)).forEach((k) => {
+        const a = areaOf(k);
+        const since = Date.parse(S[k].last_changed) || now;
+        if (a) openSince[a] = Math.min(openSince[a] || since, since);
+      });
+    }
+
+    const deviceName = (k) => {
+      const d = device(k);
+      const n = d ? (d.name_by_user || d.name) : null;
+      return String(n || (S[k].attributes && S[k].attributes.friendly_name) || k).trim();
+    };
+
+    const raw = Object.keys(S)
+      .filter((k) => isClass(k, 'humidity'))
+      .map((k) => ({ k: k, type: types.find((x) => x.l.length && has(k, x.l)) }))
+      .filter((r) => r.type);
+    const perArea = {};
+    raw.forEach((r) => { const a = areaOf(r.k) || ''; perArea[a] = (perArea[a] || 0) + 1; });
+
+    const rooms = raw.map((r) => {
+      const k = r.k;
+      const h = parseFloat(S[k].state);
+      const t = tempOf(k);
+      const v = absolute(t.c, h);
+      const area = areaOf(k);
+      const a = area ? areas[area] : null;
+      const worth = v - G >= M;
+      let st = 0;
+      if (h > r.type.g + DR && worth) st = 3;
+      else if (h > r.type.g && worth) st = 2;
+      else if (h > r.type.g - DR) st = 1;
+      const name = (a && perArea[area] === 1)
+        ? a.name + (r.type.wall ? ' (' + T.wall + ')' : '')
+        : deviceName(k);
+      const open = (area && openSince[area]) ? Math.max(0, Math.floor((now - openSince[area]) / 60000)) : null;
+      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, v: v, h: h, t: t, st: st, name: name };
+    }).sort((x, y) => x.name.localeCompare(y.name, lang));
+
+    const top = rooms.filter((r) => r.st >= 2).sort((a, b) => b.v - a.v);
+    const count = top.length;
+    const urgent = top.filter((r) => r.st === 3).length;
+    const max = Math.max(14, isNaN(G) ? 0 : G, ...rooms.map((r) => r.v).filter((x) => !isNaN(x)));
+    const gx = (isNaN(G) ? 0 : G / max * 100).toFixed(1);
+
+    const windowBadge = (r) => {
+      if (r.open === null) return '';
+      const dur = r.open < 90 ? r.open + ' min' : Math.round(r.open / 60) + ' h';
+      return `<span class="win${r.open >= LR ? ' long' : ''}">${dur}<ha-icon icon="mdi:window-open-variant"></ha-icon></span>`;
+    };
+
+    const heroClass = count === 0 ? 'ok' : (urgent > 0 ? 'urgent' : 'warn');
+    const heroTitle = count === 0 ? T.ok : (count === 1 ? T.one : T.many);
+    const heroText = count === 0
+      ? T.okText
+      : (urgent > 0 ? T.urgentCount(urgent) : '') + (top[0].v - G >= CLEAR ? T.airText : T.airLow);
+
+    const head = `
+      <div class="head">
+        <div>
+          <div class="title">${esc(C.title || T.title)}</div>
+          <div class="subtitle">${T.subtitle}</div>
+        </div>
+        <div class="outside"${info(outId)}>
+          <div class="caps">${T.outside}</div>
+          <div class="outval">${f1(G)} g/m³ <span>· ${tempText(gT)} · ${T.pct(rd(gH))}</span></div>
+        </div>
+      </div>`;
+
+    const hero = `
+      <div class="hero ${heroClass}">
+        <div class="count">${count}</div>
+        <div>
+          <div class="herotitle">${heroTitle}</div>
+          <div class="herotext">${heroText}</div>
+        </div>
+      </div>`;
+
+    const lines = top.map((r, i) => `
+      <div class="line"${info(r.k)}>
+        <div class="lhead">
+          <span class="lname">${i + 1}. ${esc(r.name)} ${windowBadge(r)}${r.st === 3 ? ` <span class="tag">${T.urgent}</span>` : ''}</span>
+          <span class="gain s${r.st}">−${f1(r.v - G)} g/m³ ${T.possible}</span>
+        </div>
+        <div class="bar"><div class="fill s${r.st}" style="width:${(r.v / max * 100).toFixed(1)}%"></div><div class="mark" style="left:${gx}%"></div></div>
+        <div class="small">${T.inside} ${T.pct(rd(r.h))} · ${f1(r.v)} g/m³ · ${tempText(r.t)}</div>
+      </div>`).join('');
+
+    const ranking = count === 0 ? '' : `
+      <div class="panel">
+        <div class="ptitle">${T.ranking}</div>
+        ${lines}
+        <div class="legend"><span class="markkey"></span>${T.marker}</div>
+      </div>`;
+
+    const tile = (r) => `
+      <div class="tile s${r.st}"${info(r.k)}>
+        <div class="thead"><div class="tname">${esc(r.name)}</div>${windowBadge(r)}</div>
+        <div class="tval">${rd(r.h)}<span>${T.pctSign}</span></div>
+        <div class="small">${f1(r.v)} g/m³ · ${tempText(r.t)}</div>
+      </div>`;
+
+    const level = (f) => {
+      const x = f ? floors[f] : null;
+      return (x && x.level !== null && x.level !== undefined) ? x.level : -999;
+    };
+    const floorIds = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => level(b) - level(a));
+    const floorHtml = floorIds.map((f) => {
+      const label = (f && floors[f]) ? floors[f].name : T.noFloor;
+      return `
+        <div class="floor">
+          <div class="caps">${esc(label)}</div>
+          <div class="tiles">${rooms.filter((r) => r.floor === f).map(tile).join('')}</div>
+        </div>`;
+    }).join('');
+
+    const chip = (i, t) => `<span class="chip"><span class="dot s${i}"></span>${t}</span>`;
+
+    const problems = [];
+    if (rooms.length === 0) problems.push(T.eNoRooms);
+    if (!outId) problems.push(T.eNoOutside);
+    else if (isNaN(gT.c)) problems.push(T.eNoOutsideTemp);
+    const noArea = rooms.filter((r) => !r.area).map((r) => esc(r.name));
+    if (noArea.length) problems.push(T.eNoArea + ': ' + noArea.join(', ') + '.');
+    const noTemp = rooms.filter((r) => isNaN(r.t.c)).map((r) => esc(r.name));
+    if (noTemp.length) problems.push(T.eNoTemp + ': ' + noTemp.join(', ') + '.');
+    const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
+
+    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR });
+
+    const house = `
+      <div class="panel">
+        <div class="phead">
+          <div class="ptitle">${T.house}</div>
+          <div class="chips">${chip(3, T.st3)}${chip(2, T.st2)}${chip(1, T.st1)}${chip(0, T.st0)}</div>
+        </div>
+        <svg viewBox="0 0 600 46" preserveAspectRatio="none" class="roof"><path d="M4 44 L300 4 L596 44" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>
+        ${floorHtml}
+        <div class="rule">${rule}</div>${hint}
+      </div>`;
+
+    return `
+      <div class="wrap">
+        ${head}
+        <div class="cols">
+          <div class="left">${hero}${ranking}</div>
+          <div class="right">${house}</div>
+        </div>
+      </div>`;
+  }
+
+  const STYLE = `
+    :host {
+      /* Farben folgen dem Theme: Grund, Schrift und Linien aus Home Assistant,
+         die vier Ampelfarben werden je nach Theme heller oder dunkler gemischt. */
+      --lc-bg: var(--ha-card-background, var(--card-background-color, #fff));
+      --lc-text: var(--primary-text-color, #212121);
+      --lc-muted: var(--secondary-text-color, #727272);
+      --lc-soft: color-mix(in srgb, var(--lc-text) 55%, var(--lc-muted));
+      --lc-line: var(--divider-color, rgba(127, 127, 127, 0.25));
+      --lc-panel: color-mix(in srgb, var(--lc-text) 4%, var(--lc-bg));
+      --lc-roof: color-mix(in srgb, var(--lc-text) 30%, var(--lc-bg));
+      --lc-c-blue: #4aa3e8; --lc-c-grey: #6f8ea3; --lc-c-yellow: #d9a93a; --lc-c-orange: #ff9f43;
+      --lc-blue: color-mix(in srgb, var(--lc-c-blue) 55%, var(--lc-text));
+      --lc-blue-bg: color-mix(in srgb, var(--lc-c-blue) 12%, var(--lc-bg));
+      --lc-blue-bd: color-mix(in srgb, var(--lc-c-blue) 55%, var(--lc-bg));
+      --lc-orange: color-mix(in srgb, var(--lc-c-orange) 55%, var(--lc-text));
+      --lc-s0-bg: var(--lc-panel); --lc-s0-bd: var(--lc-line); --lc-s0-fg: var(--lc-muted);
+      --lc-s1-bg: color-mix(in srgb, var(--lc-c-grey) 14%, var(--lc-bg)); --lc-s1-bd: var(--lc-c-grey); --lc-s1-fg: color-mix(in srgb, var(--lc-c-grey) 35%, var(--lc-text));
+      --lc-s2-bg: color-mix(in srgb, var(--lc-c-yellow) 16%, var(--lc-bg)); --lc-s2-bd: var(--lc-c-yellow); --lc-s2-fg: color-mix(in srgb, var(--lc-c-yellow) 55%, var(--lc-text));
+      --lc-s3-bg: color-mix(in srgb, var(--lc-c-orange) 18%, var(--lc-bg)); --lc-s3-bd: var(--lc-c-orange); --lc-s3-fg: color-mix(in srgb, var(--lc-c-orange) 55%, var(--lc-text));
+      display: block;
+    }
+    ha-card { display: block; color: var(--lc-text); padding: 28px; box-sizing: border-box; overflow: hidden; }
+    .wrap { max-width: 1216px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+    .head { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: flex-end; }
+    .title { font-size: 38px; font-weight: 700; letter-spacing: -0.5px; line-height: 1.1; }
+    .subtitle { font-size: 15px; color: var(--lc-muted); margin-top: 6px; }
+    .caps { font-size: 12px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--lc-muted); }
+    .outside { cursor: pointer; background: var(--lc-blue-bg); border: 1px solid var(--lc-blue-bd); border-radius: 14px; padding: 12px 18px; }
+    .outval { font-size: 17px; font-weight: 600; color: var(--lc-blue); margin-top: 2px; }
+    .outval span { font-weight: 400; color: var(--lc-soft); }
+    .cols { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+    .left { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+    .right { flex: 2 1 520px; min-width: 0; }
+    .hero { border-radius: 20px; padding: 24px; display: flex; gap: 20px; align-items: center; border: 1px solid; }
+    .hero.ok { background: var(--lc-blue-bg); border-color: var(--lc-blue-bd); --fg: var(--lc-blue); }
+    .hero.warn { background: var(--lc-s2-bg); border-color: var(--lc-s2-bd); --fg: var(--lc-s2-fg); }
+    .hero.urgent { background: var(--lc-s3-bg); border-color: var(--lc-s3-bd); --fg: var(--lc-s3-fg); }
+    .count { font-size: 92px; font-weight: 700; line-height: 0.9; color: var(--fg); }
+    .herotitle { font-size: 24px; font-weight: 700; color: var(--lc-text); }
+    .herotext { font-size: 14px; line-height: 1.45; color: var(--lc-soft); margin-top: 6px; }
+    .panel { background: var(--lc-panel); border: 1px solid var(--lc-line); border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+    .ptitle { font-size: 18px; font-weight: 700; }
+    .phead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .line { cursor: pointer; display: flex; flex-direction: column; gap: 7px; }
+    .lhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .lname { font-size: 15px; font-weight: 600; }
+    .gain { font-size: 14px; font-weight: 600; white-space: nowrap; }
+    .tag { font-size: 11px; font-weight: 600; color: var(--lc-orange); border: 1px solid var(--lc-s3-bd); border-radius: 8px; padding: 1px 7px; margin-left: 6px; }
+    .bar { position: relative; height: 10px; border-radius: 5px; background: var(--lc-line); }
+    .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
+    .mark { position: absolute; top: -4px; bottom: -4px; width: 3px; border-radius: 2px; background: var(--lc-blue); }
+    .small { font-size: 12px; color: var(--lc-muted); }
+    .legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--lc-muted); }
+    .markkey { width: 3px; height: 14px; border-radius: 2px; background: var(--lc-blue); }
+    .chips { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--lc-soft); }
+    .chip { display: flex; align-items: center; gap: 6px; }
+    .dot { width: 12px; height: 12px; border-radius: 4px; border: 1px solid; }
+    .roof { width: 100%; height: 46px; display: block; }
+    .roof path { stroke: var(--lc-roof); }
+    .floor { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--lc-line); }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+    .tile { cursor: pointer; border-radius: 14px; padding: 14px; border: 1px solid; }
+    .thead { display: flex; align-items: center; gap: 6px; }
+    .tname { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tval { font-size: 28px; font-weight: 700; line-height: 1.2; }
+    .tval span { font-size: 13px; font-weight: 500; }
+    .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); }
+    .hint { font-size: 12px; line-height: 1.5; color: var(--lc-s2-fg); }
+    .win { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; vertical-align: middle; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--lc-blue); }
+    .win.long { color: var(--lc-orange); }
+    .win ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
+    .s0 { --bg: var(--lc-s0-bg); --bd: var(--lc-s0-bd); --fg: var(--lc-s0-fg); }
+    .s1 { --bg: var(--lc-s1-bg); --bd: var(--lc-s1-bd); --fg: var(--lc-s1-fg); }
+    .s2 { --bg: var(--lc-s2-bg); --bd: var(--lc-s2-bd); --fg: var(--lc-s2-fg); }
+    .s3 { --bg: var(--lc-s3-bg); --bd: var(--lc-s3-bd); --fg: var(--lc-s3-fg); }
+    .tile, .dot { background: var(--bg); border-color: var(--bd); }
+    .tval, .gain { color: var(--fg); }
+    .fill { background: var(--bd); }
+    @media (max-width: 600px) { ha-card { padding: 16px; } .title { font-size: 30px; } .count { font-size: 64px; } }
+  `;
+
+  const Base = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
+
+  class LueftenCard extends Base {
+    static getConfigElement() { return document.createElement(EDITOR); }
+    static getStubConfig() { return {}; }
+
+    setConfig(config) {
+      if (!config || typeof config !== 'object') throw new Error('Invalid configuration');
+      this._config = config;
+      this._last = null;
+      this._schedule();
+    }
+
+    set hass(hass) {
+      this._hass = hass;
+      if (!this._labelsAsked && hass && typeof hass.callWS === 'function') {
+        this._labelsAsked = true;
+        hass.callWS({ type: 'config/label_registry/list' }).then((list) => {
+          const m = {};
+          (list || []).forEach((l) => { if (l && l.label_id) m[low(l.label_id)] = low(l.name); });
+          this._labelNames = m;
+          this._last = null;
+          this._schedule();
+        }).catch(() => { /* names stay unknown, ids still work */ });
+      }
+      this._schedule();
+    }
+
+    connectedCallback() {
+      this._schedule();
+      if (!this._timer) this._timer = setInterval(() => this._schedule(), 30000);
+    }
+
+    disconnectedCallback() {
+      if (this._timer) { clearInterval(this._timer); this._timer = null; }
+    }
+
+    getCardSize() { return 12; }
+    getGridOptions() { return { columns: 'full' }; }
+
+    _schedule() {
+      if (this._pending) return;
+      this._pending = true;
+      Promise.resolve().then(() => { this._pending = false; this._render(); });
+    }
+
+    _render() {
+      if (!this._hass || !this._config) return;
+      if (!this._root) {
+        this._root = this.attachShadow({ mode: 'open' });
+        this._root.innerHTML = `<style>${STYLE}</style><ha-card><div class="content"></div></ha-card>`;
+        this._content = this._root.querySelector('.content');
+        this._root.addEventListener('click', (ev) => {
+          const el = ev.target && ev.target.closest ? ev.target.closest('[data-entity]') : null;
+          if (!el) return;
+          this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: el.getAttribute('data-entity') } }));
+        });
+      }
+      const html = buildHtml(this._hass, this._config, Date.now(), this._labelNames);
+      if (html === this._last) return;
+      this._last = html;
+      this._content.innerHTML = html;
+    }
+  }
+
+  class LueftenCardEditor extends Base {
+    setConfig(config) {
+      this._config = Object.assign({}, config);
+      this._render();
+    }
+
+    set hass(hass) {
+      this._hass = hass;
+      if (this._form) this._form.hass = hass;
+      this._render();
+    }
+
+    _schema() {
+      const pct = { number: { min: 0, max: 100, step: 1, mode: 'box', unit_of_measurement: '%' } };
+      const label = { label: { multiple: true } };
+      return [
+        { name: 'title', selector: { text: {} } },
+        { name: 'sec_labels', type: 'expandable', flatten: true, expanded: false, schema: [
+          { name: 'labels_room', selector: label },
+          { name: 'labels_basement', selector: label },
+          { name: 'labels_bathroom', selector: label },
+          { name: 'labels_wall', selector: label },
+          { name: 'labels_outdoor', selector: label },
+          { name: 'labels_opening', selector: label }
+        ] },
+        { name: 'sec_limits', type: 'expandable', flatten: true, expanded: false, schema: [
+          { name: '', type: 'grid', schema: [
+            { name: 'limit_room', selector: pct },
+            { name: 'limit_basement', selector: pct },
+            { name: 'limit_bathroom', selector: pct },
+            { name: 'limit_wall', selector: pct }
+          ] }
+        ] },
+        { name: 'sec_rules', type: 'expandable', flatten: true, expanded: false, schema: [
+          { name: 'urgent_above', selector: { number: { min: 0, max: 50, step: 1, mode: 'box' } } },
+          { name: 'min_difference', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } },
+          { name: 'min_difference_entity', selector: { entity: { domain: 'input_number' } } },
+          { name: 'airing_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
+          { name: 'clearly_drier_above', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } }
+        ] }
+      ];
+    }
+
+    _render() {
+      if (!this._hass || !this._config) return;
+      const t = pick(EDITOR_TEXT, langOf(this._hass));
+      if (!this._form) {
+        this._form = document.createElement('ha-form');
+        this._form.computeLabel = (s) => t[s.name] || s.name;
+        this._form.addEventListener('value-changed', (ev) => this._changed(ev));
+        this.appendChild(this._form);
+      }
+      const data = Object.assign({}, DEFAULTS, this._config);
+      LABEL_KEYS.forEach((k) => { data[k] = labelList(data[k]); });
+      this._form.hass = this._hass;
+      this._form.data = data;
+      this._form.schema = this._schema();
+    }
+
+    _changed(ev) {
+      ev.stopPropagation();
+      const value = Object.assign({}, ev.detail.value);
+      const config = { type: (this._config && this._config.type) || 'custom:' + CARD };
+      Object.keys(value).forEach((k) => {
+        if (!(k in DEFAULTS)) return;
+        const v = value[k];
+        if (v === '' || v === null || v === undefined) return;
+        if (JSON.stringify(v) === JSON.stringify(DEFAULTS[k])) return;
+        config[k] = v;
+      });
+      this._config = config;
+      this.dispatchEvent(new CustomEvent('config-changed', { bubbles: true, composed: true, detail: { config: config } }));
+    }
+  }
+
+  if (typeof customElements !== 'undefined') {
+    if (!customElements.get(CARD)) customElements.define(CARD, LueftenCard);
+    if (!customElements.get(EDITOR)) customElements.define(EDITOR, LueftenCardEditor);
+    window.customCards = window.customCards || [];
+    if (!window.customCards.some((c) => c.type === CARD)) {
+      window.customCards.push({
+        type: CARD,
+        name: 'Lüften Card',
+        description: 'Shows in which rooms airing out helps right now.',
+        preview: false,
+        documentationURL: 'https://github.com/grkpi/lueften-card'
+      });
+    }
+    console.info('%c LÜFTEN-CARD %c ' + VERSION + ' ', 'background:#4aa3e8;color:#fff;font-weight:700', '');
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { buildHtml: buildHtml, DEFAULTS: DEFAULTS, TEXT: TEXT, absolute: absolute, VERSION: VERSION };
+  }
+})();
