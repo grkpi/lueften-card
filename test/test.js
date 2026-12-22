@@ -139,4 +139,95 @@ const he = text(card.buildHtml(Object.assign(hz, { locale: { language: 'en' } })
 ok(he.includes('Heating is on'), 'Text en Heizung');
 ok(text(card.buildHtml(Object.assign(fz, { locale: { language: 'en' } }), {}, now)).includes('Close: more humid outside'), 'Text en Schliessen');
 
+// Trendpfeil: Feuchte jetzt gegen vor 60 Minuten
+const past = { 'sensor.bad_h': 70, 'sensor.kueche_h': 60, 'sensor.wohn_h': 51 };
+const xt = card.buildHtml(beispiel('de', now), {}, now, null, past);
+ok(/<span class="trend" title="\+7 Punkte in 60 min">↑<\/span>/.test(tile(xt, 'Bad OG')), 'Pfeil hoch ab 3 Punkten');
+ok(/title="−5 Punkte in 60 min">↓</.test(tile(xt, 'Küche')), 'Pfeil runter');
+ok(!/class="trend"/.test(tile(xt, 'Wohnzimmer')) && !/class="trend"/.test(tile(xt, 'Keller')), 'kleine Aenderung oder ohne Verlauf: kein Pfeil');
+ok(/innen 77 %<span class="trend"[^>]*>↑/.test(xt), 'Pfeil auch in der Rangliste');
+ok(text(xt).includes('in den letzten 60 Minuten um mindestens 3 Punkte'), 'Regeltext Trend');
+const xt0 = card.buildHtml(beispiel('de', now), { trend_threshold: 0 }, now, null, past);
+ok(!xt0.includes('class="trend"') && !text(xt0).includes('letzten 60 Minuten'), 'trend_threshold 0 = aus');
+ok(!card.buildHtml(beispiel('de', now), { trend_threshold: 8 }, now, null, past).includes('class="trend"'), 'Schwelle 8: kein Pfeil');
+ok(text(card.buildHtml(beispiel('en', now), {}, now, null, past)).includes('risen or fallen by at least 3 points'), 'Regeltext Trend en');
+
+// Luftentfeuchter an einer Schaltsteckdose (Label am Geraet, ein Ausgang)
+const ef = beispiel('de', now);
+ef.states['switch.entfeuchter'] = { state: 'on', last_changed: new Date(now - 90 * 60000).toISOString(), attributes: {} };
+ef.entities['switch.entfeuchter'] = { device_id: 'd15', labels: [] };
+ef.devices.d15 = { area_id: 'keller', labels: ['entfeuchter'], name: 'Steckdose Entfeuchter' };
+ok(/<ha-icon icon="mdi:air-humidifier">/.test(tile(card.buildHtml(ef, {}, now), 'Keller')), 'Entfeuchter ohne Leistungssensor: an zaehlt');
+ok(!/mdi:fan/.test(tile(card.buildHtml(ef, {}, now), 'Keller')), 'Entfeuchter ist kein Luefter');
+ef.states['sensor.entfeuchter_w'] = { state: '25', attributes: { device_class: 'power', unit_of_measurement: 'W' } };
+ef.entities['sensor.entfeuchter_w'] = { device_id: 'd15', labels: [] };
+ok(!/mdi:air-humidifier/.test(card.buildHtml(ef, {}, now)), 'Steckdose an, aber unter 30 W (Display): steht still');
+ef.states['sensor.entfeuchter_w'].state = '230';
+ok(/mdi:air-humidifier/.test(tile(card.buildHtml(ef, {}, now), 'Keller')), 'ab 30 W: laeuft');
+ef.states['switch.entfeuchter'].state = 'off';
+ok(!/mdi:air-humidifier/.test(card.buildHtml(ef, {}, now)), 'Steckdose aus: kein Symbol');
+// humidifier.* mit action
+const eh = beispiel('de', now);
+eh.states['humidifier.keller'] = { state: 'on', attributes: { device_class: 'dehumidifier', action: 'idle' } };
+eh.entities['humidifier.keller'] = { device_id: 'd16', labels: [] };
+eh.devices.d16 = { area_id: 'keller', labels: ['dehumidifier'], name: 'Entfeuchter' };
+ok(!/mdi:air-humidifier/.test(card.buildHtml(eh, {}, now)), 'humidifier im Leerlauf: kein Symbol');
+eh.states['humidifier.keller'].attributes.action = 'drying';
+ok(/mdi:air-humidifier/.test(tile(card.buildHtml(eh, {}, now), 'Keller')), 'humidifier trocknet: Symbol');
+ok(!card.buildHtml(eh, { labels_dehumidifier: [] }, now).includes('mdi:air-humidifier'), 'ohne Entfeuchter-Label kein Symbol');
+
+// Lueftdauer nach Aussentemperatur (Beispiel: draussen 6 °C -> 10 min)
+ok(tde.includes('10 Minuten Stoßlüften') && tde.includes('ab 10 Minuten wird es orange (je nach Außentemperatur)'), 'Lueftdauer automatisch: 6 °C -> 10 min');
+const kalt = beispiel('de', now); kalt.states['sensor.out_t'].state = '-3';
+const xk = card.buildHtml(kalt, {}, now);
+ok(text(xk).includes('5 Minuten Stoßlüften') && /class="win">4 min/.test(tile(xk, 'Kinderzimmer')) && /class="win long">24 min/.test(tile(xk, 'Bad OG')), 'Frost: 5 min');
+const warm = beispiel('de', now); warm.states['sensor.out_t'].state = '18'; warm.states['sensor.out_h'].state = '40';
+const xw2 = card.buildHtml(warm, {}, now);
+ok(text(xw2).includes('25 Minuten Stoßlüften') && /class="win">24 min/.test(tile(xw2, 'Bad OG')), 'Sommer: 25 min, 24 min noch nicht orange');
+const fest = text(card.buildHtml(kalt, { airing_enough_minutes: 12 }, now));
+ok(fest.includes('12 Minuten Stoßlüften') && !fest.includes('je nach Außentemperatur'), 'feste Lueftdauer geht vor');
+ok(text(card.buildHtml(beispiel('en', now), {}, now)).includes('10 minutes with the windows wide open'), 'Lueftdauer en');
+
+// Raum kuehlt aus: Fenster laenger als die Lueftdauer offen und unter 16 °C
+const ka = beispiel('de', now);
+ka.states['sensor.bad_t'].state = '15';
+const xa = card.buildHtml(ka, {}, now);
+ok(/class="win close">24 min/.test(tile(xa, 'Bad OG')) && tile(xa, 'Bad OG').includes('Schließen: kühlt aus'), 'Bad OG 24 min offen, 15 °C: rot, kuehlt aus');
+ok(/<span class="cold">15 °C<\/span>/.test(tile(xa, 'Bad OG')), 'Temperatur rot');
+ok(text(xa).includes('kühlt aus (15 °C)') && xa.includes('closepanel'), 'Kasten mit Temperatur');
+ka.states['sensor.kinder_t'].state = '14';
+ok(!/win close/.test(tile(card.buildHtml(ka, {}, now), 'Kinderzimmer')), 'Stosslueften (4 min) unter 16 °C: keine Warnung');
+ok(!card.buildHtml(ka, { cool_below: 0 }, now).includes('closepanel'), 'cool_below 0 = aus');
+ok(!card.buildHtml(ka, { cool_below: 14 }, now).includes('kühlt aus ('), 'Grenze 14: 15 °C ist warm genug');
+ok(text(xa).includes('oder der Raum ist nach der Lüftdauer unter 16 °C abgekühlt'), 'Regeltext kuehlt aus');
+const kb = beispiel('de', now); kb.states['sensor.bad_t'].state = '15'; kb.states['sensor.out_t'].state = '25'; kb.states['sensor.out_h'].state = '90';
+ok(text(card.buildHtml(kb, { airing_enough_minutes: 10 }, now)).includes('draußen feuchter, kühlt aus (15 °C)'), 'beide Gruende im Kasten');
+ok(text(card.buildHtml(Object.assign(ka, { locale: { language: 'en' } }), {}, now)).includes('Close: cooling down'), 'Text en kuehlt aus');
+
+// Sommer: draussen deutlich waermer als in den Raeumen, die lueften sollen
+const so = beispiel('de', now);
+so.states['sensor.out_t'].state = '28'; so.states['sensor.out_h'].state = '30';
+const tso = text(card.buildHtml(so, {}, now));
+ok(/Draußen ist es aber \d+ °C wärmer als drinnen: Lüften heizt die Räume auf, besser morgens oder abends\./.test(tso), 'Sommerhinweis');
+ok(!text(card.buildHtml(so, { warmer_outside_above: 0 }, now)).includes('wärmer als drinnen'), 'warmer_outside_above 0 = aus');
+ok(!tde.includes('wärmer als drinnen'), 'Winter: kein Sommerhinweis');
+so.states['sensor.out_t'].state = '82'; so.states['sensor.out_t'].attributes.unit_of_measurement = '°F';
+ok(/aber \d+ °F wärmer/.test(text(card.buildHtml(so, {}, now))), 'Sommerhinweis in °F');
+const se = beispiel('en', now); se.states['sensor.out_t'].state = '28'; se.states['sensor.out_h'].state = '30';
+ok(/But it is \d+ °C warmer outside than inside/.test(text(card.buildHtml(se, {}, now))), 'Sommerhinweis en');
+
+// Regeltext aufklappbar
+ok(/<details class="rules"><summary>So entscheidet die Karte<\/summary><div class="rule">Lüften lohnt ab/.test(de), 'Regeltext eingeklappt mit Ueberschrift');
+ok(text(card.buildHtml(beispiel('en', now), {}, now)).includes('How the card decides'), 'Ueberschrift en');
+
+// Wandsensor loest "kuehlt aus" nicht aus (sitzt an der kalten Aussenwand)
+const ws = beispiel('de', now);
+ws.states['sensor.wand_h'] = { state: '66', attributes: { device_class: 'humidity' } };
+ws.states['sensor.wand_t'] = { state: '15', attributes: { device_class: 'temperature', unit_of_measurement: '°C' } };
+ws.entities['sensor.wand_h'] = { device_id: 'd11', labels: [] };
+ws.entities['sensor.wand_t'] = { device_id: 'd11', labels: [] };
+ws.devices.d11 = { area_id: 'bad', labels: ['wandklima'], name: 'Sensor Bad Wand' };
+const xws = card.buildHtml(ws, {}, now);
+ok(!xws.includes('closepanel') && !/kühlt aus/.test(tile(xws, 'Sensor Bad Wand')), 'Wandsensor mit 15 °C bei offenem Fenster: kein kuehlt aus');
+
 console.log('ok', n, 'Pruefungen');

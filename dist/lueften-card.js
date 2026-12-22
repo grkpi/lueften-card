@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.2';
+  const VERSION = '0.1.3';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
@@ -23,6 +23,7 @@
     labels_outdoor: ['aussenklima', 'outdoor_climate'],
     labels_opening: ['open2outside'],
     labels_fan: ['lüfter', 'lufter', 'luefter', 'exhaust_fan'],
+    labels_dehumidifier: ['entfeuchter', 'luftentfeuchter', 'dehumidifier'],
     limit_room: 60,
     limit_basement: 65,
     limit_bathroom: 70,
@@ -31,10 +32,15 @@
     min_difference: 1,
     min_difference_entity: '',
     weather_entity: '',
-    airing_enough_minutes: 10,
+    airing_enough_minutes: '',
     fan_enough_minutes: 30,
-    clearly_drier_above: 2
+    clearly_drier_above: 2,
+    trend_threshold: 3,
+    cool_below: 16,
+    warmer_outside_above: 3
   };
+  // Trend: humidity now compared with this many minutes ago.
+  const TREND_MINUTES = 60;
 
   const TEXT = {
     de: {
@@ -45,13 +51,19 @@
       closeTitle: 'Fenster schließen',
       close: 'Schließen',
       whyHumid: 'draußen feuchter',
+      whyCool: 'kühlt aus',
+      rulesTitle: 'So entscheidet die Karte',
+      warmText: (d) => ` Draußen ist es aber ${d} wärmer als drinnen: Lüften heizt die Räume auf, besser morgens oder abends.`,
       heatOn: 'Heizung läuft',
+      dryOn: 'Luftentfeuchter läuft',
+      trend: (d, m) => `${d > 0 ? '+' : '−'}${Math.abs(d)} Punkte in ${m} min`,
+      ruleTrend: (t, m) => ` Der Pfeil neben der Feuchte zeigt, dass sie in den letzten ${m} Minuten um mindestens ${t} Punkte gestiegen oder gefallen ist.`,
       ok: 'Alles gut',
       one: 'Raum jetzt lüften',
       many: 'Räume jetzt lüften',
       okText: 'Kein Raum ist zu feucht, oder draußen ist die Luft gerade nicht trockener.',
       urgentCount: (n) => `Davon ${n} dringend. `,
-      airText: 'Draußen ist die Luft deutlich trockener. Zehn Minuten Stoßlüften helfen am meisten.',
+      airText: (m) => `Draußen ist die Luft deutlich trockener. ${m} Minuten Stoßlüften helfen am meisten.`,
       airLow: 'Draußen ist die Luft etwas trockener. Lüften hilft, wirkt aber langsam.',
       ranking: 'Größter Effekt zuerst',
       urgent: 'dringend',
@@ -67,7 +79,7 @@
       wall: 'Wand',
       pct: (n) => `${n} %`,
       pctSign: ' %',
-      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung.`,
+      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange${p.auto ? ' (je nach Außentemperatur)' : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.cb > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.cb} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
       eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
       eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label, und keine Wetter-Entität liefert Feuchte und Temperatur.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
@@ -82,13 +94,19 @@
       closeTitle: 'Close windows',
       close: 'Close',
       whyHumid: 'more humid outside',
+      whyCool: 'cooling down',
+      rulesTitle: 'How the card decides',
+      warmText: (d) => ` But it is ${d} warmer outside than inside: airing heats the rooms up, better in the morning or evening.`,
       heatOn: 'Heating is on',
+      dryOn: 'Dehumidifier is running',
+      trend: (d, m) => `${d > 0 ? '+' : '−'}${Math.abs(d)} points in ${m} min`,
+      ruleTrend: (t, m) => ` The arrow next to the humidity shows that it has risen or fallen by at least ${t} points in the last ${m} minutes.`,
       ok: 'All good',
       one: 'room to air out now',
       many: 'rooms to air out now',
       okText: 'No room is too humid, or the air outside is not drier right now.',
       urgentCount: (n) => `${n} of them urgent. `,
-      airText: 'The air outside is clearly drier. Ten minutes with the windows wide open helps most.',
+      airText: (m) => `The air outside is clearly drier. ${m} minutes with the windows wide open helps most.`,
       airLow: 'The air outside is slightly drier. Airing out helps, but slowly.',
       ranking: 'Biggest effect first',
       urgent: 'urgent',
@@ -104,7 +122,7 @@
       wall: 'wall',
       pct: (n) => `${n}%`,
       pctSign: '%',
-      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes. Red means: close the window, the air outside holds more moisture than inside. The radiator icon shows that the heating in the room is on while a window is open.`,
+      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes${p.auto ? ' (depending on the outdoor temperature)' : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes. Red means: close the window, the air outside holds more moisture than inside${p.cb > 0 ? ` or the room has cooled below ${p.cb} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
       eNoRooms: 'No humidity sensor carries one of the climate labels.',
       eNoOutside: 'No humidity sensor carries the outdoor label, and no weather entity provides humidity and temperature.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
@@ -127,6 +145,7 @@
       weather_entity: 'Wetter-Entität, falls kein Außensensor (leer = automatisch)',
       labels_opening: 'Fenster und Türen nach draußen',
       labels_fan: 'Elektrische Lüfter',
+      labels_dehumidifier: 'Luftentfeuchter',
       limit_room: 'Wohnräume',
       limit_basement: 'Keller',
       limit_bathroom: 'Bäder',
@@ -134,9 +153,12 @@
       urgent_above: 'Dringend ab Punkten über der Grenze',
       min_difference: 'Mindestabstand innen zu außen (g/m³)',
       min_difference_entity: 'Mindestabstand aus Helfer (statt fester Zahl)',
-      airing_enough_minutes: 'Fenstersymbol orange ab Minuten',
+      airing_enough_minutes: 'Lüftdauer, Fenstersymbol orange ab Minuten (leer = nach Außentemperatur)',
       fan_enough_minutes: 'Lüftersymbol orange ab Minuten',
-      clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)'
+      clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)',
+      trend_threshold: 'Trendpfeil ab Punkten pro Stunde (0 = aus)',
+      cool_below: 'Raum kühlt aus unter (°C, 0 = aus)',
+      warmer_outside_above: 'Sommerhinweis, wenn draußen wärmer um (°C, 0 = aus)'
     },
     en: {
       title: 'Title (empty = “Lüften”)',
@@ -151,6 +173,7 @@
       weather_entity: 'Weather entity if there is no outdoor sensor (empty = automatic)',
       labels_opening: 'Windows and doors to the outside',
       labels_fan: 'Electric fans',
+      labels_dehumidifier: 'Dehumidifiers',
       limit_room: 'Living rooms',
       limit_basement: 'Basement',
       limit_bathroom: 'Bathrooms',
@@ -158,13 +181,16 @@
       urgent_above: 'Urgent from points above the limit',
       min_difference: 'Minimum difference inside to outside (g/m³)',
       min_difference_entity: 'Minimum difference from helper (instead of fixed number)',
-      airing_enough_minutes: 'Window icon orange after minutes',
+      airing_enough_minutes: 'Airing time, window icon orange after minutes (empty = by outdoor temperature)',
       fan_enough_minutes: 'Fan icon orange after minutes',
-      clearly_drier_above: '“Clearly drier” from difference (g/m³)'
+      clearly_drier_above: '“Clearly drier” from difference (g/m³)',
+      trend_threshold: 'Trend arrow from points per hour (0 = off)',
+      cool_below: 'Room cooling down below (°C, 0 = off)',
+      warmer_outside_above: 'Summer note when warmer outside by (°C, 0 = off)'
     }
   };
 
-  const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening', 'labels_fan'];
+  const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening', 'labels_fan', 'labels_dehumidifier'];
   const OPENING_CLASSES = ['window', 'door', 'opening', 'garage_door', 'garage', 'gate'];
 
   const low = (s) => String(s == null ? '' : s).toLowerCase();
@@ -187,8 +213,10 @@
    * so it can be tested outside the browser.
    * labelNames: optional map label_id -> name (lower case), to match
    * configured labels by name as well as by id.
+   * past: optional map entity_id -> humidity TREND_MINUTES ago, for the
+   * trend arrow.
    */
-  function buildHtml(hass, config, now, labelNames) {
+  function buildHtml(hass, config, now, labelNames, past) {
     const H = hass || {};
     const S = H.states || {};
     const reg = H.entities || {};
@@ -243,12 +271,16 @@
     const LA = labelList(C.labels_outdoor);
     const LL = labelList(C.labels_opening);
     const DR = num(C.urgent_above, DEFAULTS.urgent_above);
-    const LR = num(C.airing_enough_minutes, DEFAULTS.airing_enough_minutes);
     const LF = labelList(C.labels_fan);
     const FR = num(C.fan_enough_minutes, DEFAULTS.fan_enough_minutes);
+    const LD = labelList(C.labels_dehumidifier);
     const helper = C.min_difference_entity ? S[C.min_difference_entity] : null;
     const M = num(helper ? helper.state : null, num(C.min_difference, DEFAULTS.min_difference));
     const CLEAR = num(C.clearly_drier_above, DEFAULTS.clearly_drier_above);
+    const TH = num(C.trend_threshold, DEFAULTS.trend_threshold);
+    const CB = num(C.cool_below, DEFAULTS.cool_below);
+    const WA = num(C.warmer_outside_above, DEFAULTS.warmer_outside_above);
+    const P = past || {};
 
     const tempByDevice = {};
     const temps = [];
@@ -295,6 +327,12 @@
     }
     const G = absolute(gT.c, gH);
 
+    // Airing time: fixed in the config, otherwise by outdoor temperature
+    // (the colder, the faster the air is exchanged).
+    const autoMinutes = (t) => (isNaN(t) ? 10 : t < 4 ? 5 : t < 8 ? 10 : t < 12 ? 15 : t < 16 ? 20 : 25);
+    const LR_AUTO = isNaN(num(C.airing_enough_minutes, NaN));
+    const LR = LR_AUTO ? autoMinutes(gT.c) : num(C.airing_enough_minutes, 10);
+
     const isOpen = (k) => {
       if (k.startsWith('binary_sensor.')) return S[k].state === 'on';
       if (k.startsWith('cover.')) return ['open', 'opening', 'closing'].includes(S[k].state);
@@ -326,33 +364,60 @@
       if (on && a) heating[a] = true;
     });
 
-    // Electric fans: fan.*, switch.* or light.* (relays often show up as light)
-    // that is on. Label on the entity counts always. Label only on the device
-    // counts for fan.*, and for switch.*/light.* if the device has exactly one
-    // such output (config entities like a child lock do not count).
-    const FAN_DOMAINS = ['fan', 'switch', 'light'];
+    // Electric fans and dehumidifiers: fan.* / humidifier.*, or switch.* or
+    // light.* (relays and smart plugs often show up as light) that is on.
+    // Label on the entity counts always. Label only on the device counts for
+    // fan.* / humidifier.*, and for switch.*/light.* if the device has exactly
+    // one such output (config entities like a child lock do not count).
+    const OUT_DOMAINS = ['fan', 'humidifier', 'switch', 'light'];
     const domainOf = (k) => k.split('.')[0];
     const outputs = {};
     Object.keys(reg).forEach((k) => {
       const e = reg[k];
-      if (!e || !e.device_id || e.entity_category || !FAN_DOMAINS.includes(domainOf(k))) return;
+      if (!e || !e.device_id || e.entity_category || !OUT_DOMAINS.includes(domainOf(k))) return;
       outputs[e.device_id] = (outputs[e.device_id] || 0) + 1;
     });
-    const fanOn = (k) => {
-      if (!FAN_DOMAINS.includes(domainOf(k)) || S[k].state !== 'on') return false;
+    const switchedOn = (k, L, native) => {
+      const d = domainOf(k);
+      if (![native, 'switch', 'light'].includes(d) || S[k].state !== 'on') return false;
       if (reg[k] && reg[k].entity_category) return false;
-      if (ownLabels(k).some((l) => LF.includes(l))) return true;
-      if (!deviceLabels(k).some((l) => LF.includes(l))) return false;
-      if (domainOf(k) === 'fan') return true;
+      if (ownLabels(k).some((l) => L.includes(l))) return true;
+      if (!deviceLabels(k).some((l) => L.includes(l))) return false;
+      if (d === native) return true;
       const e = reg[k];
       return !!(e && e.device_id && outputs[e.device_id] === 1);
     };
     const fanSince = {};
     if (LF.length) {
-      Object.keys(S).filter(fanOn).forEach((k) => {
+      Object.keys(S).filter((k) => switchedOn(k, LF, 'fan')).forEach((k) => {
         const a = areaOf(k);
         const since = Date.parse(S[k].last_changed) || now;
         if (a) fanSince[a] = Math.min(fanSince[a] || since, since);
+      });
+    }
+
+    // Dehumidifiers: on is not enough, it has to be drying. humidifier.*
+    // reports that as action; a smart plug with a power sensor in the same
+    // device counts from DRYING_WATT, without a power sensor "on" counts.
+    const DRYING_WATT = 30;
+    const powerByDevice = {};
+    Object.keys(S).forEach((k) => {
+      if (!isClass(k, 'power')) return;
+      const d = reg[k] ? reg[k].device_id : null;
+      let w = parseFloat(S[k].state);
+      if (!d || isNaN(w)) return;
+      if (/^kW$/i.test((S[k].attributes && S[k].attributes.unit_of_measurement) || '')) w *= 1000;
+      powerByDevice[d] = Math.max(powerByDevice[d] || 0, w);
+    });
+    const drying = {};
+    if (LD.length) {
+      Object.keys(S).filter((k) => switchedOn(k, LD, 'humidifier')).forEach((k) => {
+        const at = S[k].attributes || {};
+        if (domainOf(k) === 'humidifier' && at.action && at.action !== 'drying') return;
+        const d = reg[k] ? reg[k].device_id : null;
+        if (domainOf(k) !== 'humidifier' && d && powerByDevice[d] !== undefined && powerByDevice[d] < DRYING_WATT) return;
+        const a = areaOf(k);
+        if (a) drying[a] = true;
       });
     }
     const minutesSince = (map, area) => ((area && map[area]) ? Math.max(0, Math.floor((now - map[area]) / 60000)) : null);
@@ -388,8 +453,16 @@
       const open = minutesSince(openSince, area);
       const close = [];
       if (open !== null && !isNaN(G) && !isNaN(v) && G > v) close.push(T.whyHumid);
+      // Window open longer than the airing time and the room below CB:
+      // the walls cool down, moisture would settle on them. Not for wall
+      // sensors: they sit on the cold outer wall and are always colder.
+      const cool = !r.type.wall && open !== null && open >= LR && CB > 0 && !isNaN(t.c) && t.c < CB;
+      if (cool) close.push(T.whyCool);
       const heat = open !== null && !!heating[area];
-      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, close: close, heat: heat, fan: minutesSince(fanSince, area), v: v, h: h, t: t, st: st, name: name };
+      const was = P[k];
+      const delta = (TH > 0 && typeof was === 'number' && !isNaN(h)) ? Math.round(h - was) : 0;
+      const trend = (TH > 0 && Math.abs(delta) >= TH) ? delta : 0;
+      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, close: close, cool: cool, heat: heat, trend: trend, fan: minutesSince(fanSince, area), dry: !!(area && drying[area]), v: v, h: h, t: t, st: st, name: name };
     }).sort((x, y) => x.name.localeCompare(y.name, lang));
 
     const top = rooms.filter((r) => r.st >= 2).sort((a, b) => b.v - a.v);
@@ -403,17 +476,28 @@
       const dur = min < 90 ? min + ' min' : Math.round(min / 60) + ' h';
       return `<span class="win${close ? ' close' : (min >= limit ? ' long' : '')}">${dur}<ha-icon icon="${icon}"></ha-icon></span>`;
     };
+    const tempHtml = (r) => (r.cool ? `<span class="cold">${tempText(r.t)}</span>` : tempText(r.t));
+    const arrow = (r) => (r.trend ? `<span class="trend" title="${T.trend(r.trend, TREND_MINUTES)}">${r.trend > 0 ? '↑' : '↓'}</span>` : '');
     const badges = (r) => {
       const heat = r.heat ? `<span class="win heat" title="${T.heatOn}"><ha-icon icon="mdi:radiator"></ha-icon></span>` : '';
-      const b = badge(r.open, LR, 'mdi:window-open-variant', r.close.length > 0) + heat + badge(r.fan, FR, 'mdi:fan');
+      const dry = r.dry ? `<span class="win" title="${T.dryOn}"><ha-icon icon="mdi:air-humidifier"></ha-icon></span>` : '';
+      const b = badge(r.open, LR, 'mdi:window-open-variant', r.close.length > 0) + heat + badge(r.fan, FR, 'mdi:fan') + dry;
       return b ? `<span class="badges">${b}</span>` : '';
     };
 
     const heroClass = count === 0 ? 'ok' : (urgent > 0 ? 'urgent' : 'warn');
     const heroTitle = count === 0 ? T.ok : (count === 1 ? T.one : T.many);
+    // Summer: outside clearly warmer than the rooms to air, airing heats up.
+    const topTemps = top.map((r) => r.t.c).filter((x) => !isNaN(x));
+    const inside = topTemps.length ? topTemps.reduce((a, b) => a + b, 0) / topTemps.length : NaN;
+    const warmer = gT.c - inside;
+    const fahrenheit = /F/i.test(gT.unit || '');
+    const warmNote = (WA > 0 && !isNaN(warmer) && warmer >= WA)
+      ? T.warmText(Math.round(fahrenheit ? warmer * 9 / 5 : warmer) + (fahrenheit ? ' °F' : ' °C'))
+      : '';
     const heroText = count === 0
       ? T.okText
-      : (urgent > 0 ? T.urgentCount(urgent) : '') + (top[0].v - G >= CLEAR ? T.airText : T.airLow);
+      : (urgent > 0 ? T.urgentCount(urgent) : '') + (top[0].v - G >= CLEAR ? T.airText(LR) : T.airLow) + warmNote;
 
     const head = `
       <div class="head">
@@ -443,7 +527,7 @@
           <span class="gain s${r.st}">−${f1(r.v - G)} g/m³ ${T.possible}</span>
         </div>
         <div class="bar"><div class="fill s${r.st}" style="width:${(r.v / max * 100).toFixed(1)}%"></div><div class="mark" style="left:${gx}%"></div></div>
-        <div class="small">${T.inside} ${T.pct(rd(r.h))} · ${f1(r.v)} g/m³ · ${tempText(r.t)}${r.heat ? ` · <span class="note">${T.heatOn}</span>` : ''}</div>
+        <div class="small">${T.inside} ${T.pct(rd(r.h))}${arrow(r)} · ${f1(r.v)} g/m³ · ${tempHtml(r)}${r.heat ? ` · <span class="note">${T.heatOn}</span>` : ''}</div>
       </div>`).join('');
 
     const closeSeen = {};
@@ -459,7 +543,7 @@
         <div class="line"${info(openId[r.area])}>
           <div class="lhead">
             <span class="lname">${esc(areas[r.area] ? areas[r.area].name : r.name)} ${badges(r)}</span>
-            <span class="why">${r.close.join(', ')}</span>
+            <span class="why">${r.close.map((x) => (x === T.whyCool ? `${x} (${tempText(r.t)})` : x)).join(', ')}</span>
           </div>
         </div>`).join('')}
       </div>`;
@@ -474,8 +558,8 @@
     const tile = (r) => `
       <div class="tile s${r.st}"${info(r.k)}>
         <div class="tname">${esc(r.name)}</div>
-        <div class="tval">${rd(r.h)}<span>${T.pctSign}</span></div>
-        <div class="small">${f1(r.v)} g/m³ · ${tempText(r.t)}</div>${r.close.length ? `
+        <div class="tval">${rd(r.h)}<span>${T.pctSign}</span>${arrow(r)}</div>
+        <div class="small">${f1(r.v)} g/m³ · ${tempHtml(r)}</div>${r.close.length ? `
         <div class="why">${T.close}: ${r.close.join(', ')}</div>` : ''}${badges(r)}
       </div>`;
 
@@ -505,7 +589,7 @@
     if (noTemp.length) problems.push(T.eNoTemp + ': ' + noTemp.join(', ') + '.');
     const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
 
-    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR, fr: FR });
+    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR, auto: LR_AUTO, fr: FR, cb: CB }) + (TH > 0 ? T.ruleTrend(TH, TREND_MINUTES) : '');
 
     const house = `
       <div class="panel">
@@ -515,7 +599,7 @@
         </div>
         <svg viewBox="0 0 600 46" preserveAspectRatio="none" class="roof"><path d="M4 44 L300 4 L596 44" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>
         ${floorHtml}
-        <div class="rule">${rule}</div>${hint}
+        <details class="rules"><summary>${T.rulesTitle}</summary><div class="rule">${rule}</div></details>${hint}
       </div>`;
 
     return `
@@ -597,7 +681,10 @@
     .tname { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tval { font-size: 28px; font-weight: 700; line-height: 1.2; }
     .tval span { font-size: 13px; font-weight: 500; }
-    .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); }
+    .tval .trend { font-size: 20px; font-weight: 700; margin-left: 6px; color: var(--lc-soft); }
+    .small .trend { font-weight: 700; margin-left: 3px; color: var(--lc-soft); }
+    .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); margin-top: 8px; }
+    .rules summary { font-size: 12px; color: var(--lc-muted); cursor: pointer; }
     .hint { font-size: 12px; line-height: 1.5; color: var(--lc-s2-fg); }
     .badges { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex: none; vertical-align: middle; }
     .win { display: inline-flex; align-items: center; gap: 4px; flex: none; vertical-align: middle; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--lc-blue); }
@@ -606,6 +693,7 @@
     .why { font-size: 12px; font-weight: 600; color: var(--lc-red); }
     .note { font-size: 12px; font-weight: 600; color: var(--lc-soft); }
     .tile .why { margin-top: 4px; }
+    .cold { font-weight: 600; color: var(--lc-red); }
     .win.heat { color: var(--lc-orange); }
     .tile .badges { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; }
     .closepanel { border-color: var(--lc-red-bd); }
@@ -630,6 +718,7 @@
       if (!config || typeof config !== 'object') throw new Error('Invalid configuration');
       this._config = config;
       this._last = null;
+      this._histAt = 0;
       this._schedule();
     }
 
@@ -666,22 +755,66 @@
       Promise.resolve().then(() => { this._pending = false; this._render(); });
     }
 
+    // Humidity TREND_MINUTES ago, for the trend arrow: one small history
+    // request for the humidity sensors, at most every 5 minutes.
+    _history() {
+      const H = this._hass;
+      if (!H || typeof H.callWS !== 'function' || this._histBusy) return;
+      if (num(this._config.trend_threshold, DEFAULTS.trend_threshold) <= 0) return;
+      const now = Date.now();
+      if (this._histAt && now - this._histAt < 5 * 60000) return;
+      const S = H.states || {};
+      const ids = Object.keys(S).filter((k) => k.startsWith('sensor.') && S[k].attributes && S[k].attributes.device_class === 'humidity');
+      if (!ids.length) return;
+      this._histBusy = true;
+      this._histAt = now;
+      const start = new Date(now - TREND_MINUTES * 60000);
+      H.callWS({
+        type: 'history/history_during_period',
+        start_time: start.toISOString(),
+        end_time: new Date(start.getTime() + 60000).toISOString(),
+        entity_ids: ids,
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false
+      }).then((res) => {
+        const m = {};
+        Object.keys(res || {}).forEach((k) => {
+          const e = res[k] && res[k][0];
+          const v = e ? parseFloat(e.s !== undefined ? e.s : e.state) : NaN;
+          if (!isNaN(v)) m[k] = v;
+        });
+        this._past = m;
+      }).catch(() => { this._past = null; }).then(() => {
+        this._histBusy = false;
+        this._last = null;
+        this._schedule();
+      });
+    }
+
     _render() {
       if (!this._hass || !this._config) return;
+      this._history();
       if (!this._root) {
         this._root = this.attachShadow({ mode: 'open' });
         this._root.innerHTML = `<style>${STYLE}</style><ha-card><div class="content"></div></ha-card>`;
         this._content = this._root.querySelector('.content');
+        // The rules text is folded; keep it open across re-renders.
+        this._root.addEventListener('toggle', (ev) => {
+          if (ev.target && ev.target.classList && ev.target.classList.contains('rules')) this._rulesOpen = ev.target.open;
+        }, true);
         this._root.addEventListener('click', (ev) => {
           const el = ev.target && ev.target.closest ? ev.target.closest('[data-entity]') : null;
           if (!el) return;
           this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: el.getAttribute('data-entity') } }));
         });
       }
-      const html = buildHtml(this._hass, this._config, Date.now(), this._labelNames);
+      const html = buildHtml(this._hass, this._config, Date.now(), this._labelNames, this._past);
       if (html === this._last) return;
       this._last = html;
       this._content.innerHTML = html;
+      const rules = this._content.querySelector('details.rules');
+      if (rules && this._rulesOpen) rules.open = true;
     }
   }
 
@@ -710,7 +843,8 @@
           { name: 'labels_outdoor', selector: label },
           { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
           { name: 'labels_opening', selector: label },
-          { name: 'labels_fan', selector: label }
+          { name: 'labels_fan', selector: label },
+          { name: 'labels_dehumidifier', selector: label }
         ] },
         { name: 'sec_limits', type: 'expandable', flatten: true, expanded: false, schema: [
           { name: '', type: 'grid', schema: [
@@ -726,7 +860,10 @@
           { name: 'min_difference_entity', selector: { entity: { domain: 'input_number' } } },
           { name: 'airing_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
           { name: 'fan_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
-          { name: 'clearly_drier_above', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } }
+          { name: 'clearly_drier_above', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } },
+          { name: 'trend_threshold', selector: { number: { min: 0, max: 50, step: 1, mode: 'box' } } },
+          { name: 'cool_below', selector: { number: { min: 0, max: 25, step: 0.5, mode: 'box', unit_of_measurement: '°C' } } },
+          { name: 'warmer_outside_above', selector: { number: { min: 0, max: 20, step: 0.5, mode: 'box', unit_of_measurement: '°C' } } }
         ] }
       ];
     }

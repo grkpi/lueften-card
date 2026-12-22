@@ -48,6 +48,9 @@
     // Kind 2: Fenster offen, Thermostat heizt (Heizkoerpersymbol)
     h.states['climate.kind_2'] = { state: 'heat', attributes: { hvac_action: 'heating' } };
     h.entities['climate.kind_2'] = { area_id: 'kind_2', labels: [] };
+    // Keller-Waesche: Luftentfeuchter an einer Schaltsteckdose
+    h.states['switch.entfeuchter'] = { state: 'on', last_changed: new Date(now - 150 * 60000).toISOString(), attributes: {} };
+    h.entities['switch.entfeuchter'] = { area_id: 'keller_w_sche', labels: ['entfeuchter'] };
     h.areas.garten = { name: 'Garten' };
     h.devices.aussen = { area_id: 'garten', labels: ['aussenklima'], name: 'Außen' };
     h.states['sensor.aussen_h'] = { state: '99', attributes: { device_class: 'humidity' } };

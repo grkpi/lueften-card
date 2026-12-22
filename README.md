@@ -53,7 +53,7 @@ Ein Bereich ohne Etage erscheint unter „Ohne Etage“.
 
 ## 3. Label anlegen
 
-Das Lüften-Dashboard wird über Label gesteuert. Bitte nachfolgende sieben Label
+Das Lüften-Dashboard wird über Label gesteuert. Bitte nachfolgende acht Label
 unter **Einstellungen → Bereiche, Labels & Zonen → Labels → Label** erstellen.
 
 | Label | Wofür | Grenze rel. Feuchte |
@@ -65,6 +65,7 @@ unter **Einstellungen → Bereiche, Labels & Zonen → Labels → Label** erstel
 | Aussenklima | Außensensor (Vergleichswert) | – |
 | open2outside | Fenster und Türen nach draußen, die im geöffneten Zustand einen Austausch der Raumluft mit der Außenluft ermöglichen | – |
 | Lüfter | elektrische Lüfter, z. B. im Bad | – |
+| Entfeuchter | Luftentfeuchter, auch an einer Schaltsteckdose | – |
 
 Die Kennung eines Labels entsteht beim Anlegen aus dem Namen („Raumklima“ wird
 `raumklima`). Die Karte erkennt ein Label an dieser Kennung und an seinem
@@ -104,11 +105,18 @@ Fensterkontakte, Türkontakte, Dachfenster und Fensterantriebe (`cover`).
 Hängt das Label an der Entität, zählt sie immer. Hängt es nur am Gerät, zählen
 nur Fenster, Tür, Öffnung, Garagentor, Garage und Tor; ein Bewegungsmelder im
 selben Gerät zählt nicht. Ist ein Fenster offen, zeigt die Kachel ein
-Fenstersymbol mit der Dauer; ab 10 Minuten wird es orange.
+Fenstersymbol mit der Dauer; nach der empfohlenen Lüftdauer (siehe Regeln)
+wird es orange.
 
-Rot wird das Fenstersymbol, wenn draußen die Luft feuchter ist als drinnen.
-Die Kachel sagt dann „Schließen: draußen feuchter“, und links steht der Kasten
-„Fenster schließen“.
+Rot wird das Fenstersymbol, wenn das Fenster besser zu ist:
+
+- draußen ist die Luft feuchter als drinnen („Schließen: draußen feuchter“), oder
+- das Fenster ist länger als die Lüftdauer offen und der Raum ist unter 16 °C
+  abgekühlt („Schließen: kühlt aus“, die Temperatur steht in Rot). Kalte Wände
+  ziehen sonst Feuchte an. Kurzes Stoßlüften löst das nicht aus, Wandsensoren
+  auch nicht (sie sind an der Außenwand immer kälter).
+
+Links steht dann der Kasten „Fenster schließen“ mit dem Grund.
 
 Heizt bei offenem Fenster im selben Bereich ein Thermostat (`climate`, das
 gerade heizt; meldet es das nicht, zählt der Modus Heizen), zeigt die Kachel
@@ -128,11 +136,21 @@ solchen Ausgang hat; bei Aktoren mit mehreren Kanälen gehört das Label an die
 Entität des Lüfter-Kanals. Läuft ein Lüfter, zeigt die Kachel ein Lüftersymbol
 mit der Laufzeit; ab 30 Minuten wird es orange.
 
+**Luftentfeuchter: Entfeuchter**
+
+Entfeuchter als `humidifier` oder an einer Schaltsteckdose (`switch` oder
+`light`); für das Label gilt dasselbe wie bei den Lüftern. Ein eingeschalteter
+Entfeuchter steht oft still (Tank voll, Zielfeuchte erreicht). Darum zählt er
+nur, wenn er wirklich trocknet: ein `humidifier` muss das melden, eine
+Steckdose mit Leistungsmessung im selben Gerät muss mindestens 30 W ziehen.
+Ohne Leistungsmessung zählt „an“. Trocknet ein Entfeuchter, zeigt die Kachel
+ein Entfeuchtersymbol.
+
 ## 5. Jedes Gerät gehört in einen Raum
 
 Die Karte ordnet alles über den Bereich zu. **Jeder Klimasensor, jeder
-Fenster- oder Türkontakt, jeder Lüfter und jedes Thermostat muss einem Bereich
-(Raum) zugeordnet sein.**
+Fenster- oder Türkontakt, jeder Lüfter, jeder Entfeuchter und jedes Thermostat
+muss einem Bereich (Raum) zugeordnet sein.**
 
 - Geräte: im Gerätedialog den Bereich wählen.
 - Helfer (z. B. ein Template-Sensor, der eine Feuchte oder einen
@@ -166,11 +184,23 @@ braucht keinen Bereich.
 - **Beobachten:** weniger als 5 Punkte unter der Grenze.
 - Der Kopftext sagt „deutlich trockener“ ab 2 g/m³ Abstand, darunter „etwas
   trockener“.
-- **Fenstersymbol:** ein Fenster nach draußen ist offen; ab 10 Minuten orange.
+- **Fenstersymbol:** ein Fenster nach draußen ist offen; nach der Lüftdauer
+  orange.
+- **Lüftdauer:** richtet sich nach der Außentemperatur, je kälter, desto
+  schneller ist die Luft getauscht: unter 4 °C 5 Minuten, unter 8 °C 10, unter
+  12 °C 15, unter 16 °C 20, sonst 25 Minuten. Der Kopftext nennt sie („… Minuten
+  Stoßlüften“). Im Karten-Editor lässt sich eine feste Dauer einstellen.
+- **Sommer:** Ist es draußen mindestens 3 °C wärmer als in den Räumen, die
+  gelüftet werden sollen, ergänzt der Kopftext: Lüften heizt die Räume auf,
+  besser morgens oder abends.
 - **Fenstersymbol rot:** Fenster schließen, draußen ist die Luft feuchter als
-  drinnen.
+  drinnen oder der Raum ist nach der Lüftdauer unter 16 °C abgekühlt.
 - **Heizkörpersymbol:** bei offenem Fenster heizt im Raum ein Thermostat.
+- **Pfeil ↑/↓ neben der Feuchte:** sie ist in den letzten 60 Minuten um
+  mindestens 3 Punkte gestiegen oder gefallen. Die Karte holt dafür höchstens
+  alle 5 Minuten den Wert von vor einer Stunde aus dem Verlauf (Recorder).
 - **Lüftersymbol:** ein elektrischer Lüfter läuft; ab 30 Minuten orange.
+- **Entfeuchtersymbol:** ein Luftentfeuchter trocknet.
 
 Tippen auf eine Kachel, eine Zeile der Rangliste oder die Außenreferenz öffnet
 den Verlauf des Feuchtesensors.
@@ -190,13 +220,17 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | `weather_entity` | – (`weather`, nur ohne Außensensor; leer = automatisch) |
 | `labels_opening` | `open2outside` |
 | `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
+| `labels_dehumidifier` | `entfeuchter`, `luftentfeuchter`, `dehumidifier` |
 | `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
 | `urgent_above` | 5 |
 | `min_difference` | 1 |
 | `min_difference_entity` | – (`input_number`, ersetzt `min_difference`) |
-| `airing_enough_minutes` | 10 |
+| `airing_enough_minutes` | – (leer = nach Außentemperatur, 5 bis 25) |
 | `fan_enough_minutes` | 30 |
 | `clearly_drier_above` | 2 |
+| `trend_threshold` | 3 (Punkte pro Stunde für den Trendpfeil, 0 = aus) |
+| `cool_below` | 16 (°C, „kühlt aus“ nach der Lüftdauer, 0 = aus) |
+| `warmer_outside_above` | 3 (°C, Sommerhinweis, 0 = aus) |
 
 Sprachen: Deutsch und Englisch, andere Sprachen fallen auf Englisch zurück.
 Weitere Sprachen gern als Pull Request von Muttersprachlern; die Texte stehen
@@ -254,7 +288,7 @@ An area without a floor appears under “No floor”.
 
 ### 3. Create labels
 
-The card is controlled by labels. Create the following seven labels under
+The card is controlled by labels. Create the following eight labels under
 **Settings → Areas, labels & zones → Labels → Create label**.
 
 | Label | Purpose | Limit rel. humidity |
@@ -266,6 +300,7 @@ The card is controlled by labels. Create the following seven labels under
 | Outdoor climate | outdoor sensor (reference value) | – |
 | open2outside | windows and doors to the outside which, when open, let the room air exchange with the outside air | – |
 | Exhaust fan | electric fans, e.g. in the bathroom | – |
+| Dehumidifier | dehumidifiers, also on a smart plug | – |
 
 A label's ID is created from its name when you create it (“Room climate”
 becomes `room_climate`). The card recognises a label by this ID and by its
@@ -304,11 +339,19 @@ Window contacts, door contacts, roof windows and window actuators (`cover`).
 If the label is on the entity, it always counts. If it is only on the device,
 only window, door, opening, garage door, garage and gate count; a motion
 sensor in the same device does not. While a window is open, the tile shows a
-window icon with the duration; after 10 minutes it turns orange.
+window icon with the duration; after the recommended airing time (see Rules)
+it turns orange.
 
-The window icon turns red when the air outside holds more moisture than
-inside. The tile then says “Close: more humid outside”, and the box “Close
-windows” appears on the left.
+The window icon turns red when the window had better be closed:
+
+- the air outside holds more moisture than inside (“Close: more humid
+  outside”), or
+- the window has been open longer than the airing time and the room has cooled
+  below 16 °C (“Close: cooling down”, the temperature shows in red). Cold walls
+  attract moisture. A short burst of airing does not trigger this, nor do wall
+  sensors (on the outer wall they are always colder).
+
+The box “Close windows” then appears on the left with the reason.
 
 If a thermostat in the same area is heating while a window is open (`climate`
 that is heating right now; if it does not report that, the heat mode counts),
@@ -327,11 +370,21 @@ such output; on actuators with several channels, put the label on the entity
 of the fan channel. While a fan is running, the tile shows a fan icon with the
 runtime; after 30 minutes it turns orange.
 
+**Dehumidifiers: Dehumidifier**
+
+Dehumidifiers as `humidifier` or on a smart plug (`switch` or `light`); the
+label works the same way as for fans. A dehumidifier that is switched on often
+stands still (tank full, target humidity reached). So it only counts while it
+is really drying: a `humidifier` has to report that, a smart plug with power
+metering in the same device has to draw at least 30 W. Without power metering,
+“on” counts. While a dehumidifier is drying, the tile shows a dehumidifier
+icon.
+
 ### 5. Every device belongs to a room
 
 The card sorts everything by area. **Every climate sensor, every window or
-door contact, every fan and every thermostat must be assigned to an area
-(room).**
+door contact, every fan, every dehumidifier and every thermostat must be
+assigned to an area (room).**
 
 - Devices: choose the area in the device dialog.
 - Helpers (e.g. a template sensor that provides a humidity or a window state)
@@ -364,12 +417,24 @@ minimum difference can also come from a helper of type Number
 - **Watch:** less than 5 points below the limit.
 - The headline says “clearly drier” from a difference of 2 g/m³, below that
   “slightly drier”.
-- **Window icon:** a window to the outside is open; orange after 10 minutes.
+- **Window icon:** a window to the outside is open; orange after the airing
+  time.
+- **Airing time:** depends on the outdoor temperature, the colder, the faster
+  the air is exchanged: below 4 °C 5 minutes, below 8 °C 10, below 12 °C 15,
+  below 16 °C 20, otherwise 25 minutes. The headline names it (“… minutes with
+  the windows wide open”). A fixed time can be set in the card editor.
+- **Summer:** if it is at least 3 °C warmer outside than in the rooms to be
+  aired, the headline adds: airing heats the rooms up, better in the morning or
+  evening.
 - **Window icon red:** close the window, the air outside holds more moisture
-  than inside.
+  than inside or the room has cooled below 16 °C after the airing time.
 - **Radiator icon:** a thermostat in the room is heating while a window is
   open.
+- **Arrow ↑/↓ next to the humidity:** it has risen or fallen by at least
+  3 points in the last 60 minutes. For this the card fetches the value from an
+  hour ago from the history (recorder), at most every 5 minutes.
 - **Fan icon:** an electric fan is running; orange after 30 minutes.
+- **Dehumidifier icon:** a dehumidifier is drying.
 
 Tapping a tile, a row of the ranking or the outdoor reference opens the
 history of the humidity sensor.
@@ -389,13 +454,17 @@ Everything can be set in the editor. For those who write YAML:
 | `weather_entity` | – (`weather`, only without an outdoor sensor; empty = automatic) |
 | `labels_opening` | `open2outside` |
 | `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
+| `labels_dehumidifier` | `entfeuchter`, `luftentfeuchter`, `dehumidifier` |
 | `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
 | `urgent_above` | 5 |
 | `min_difference` | 1 |
 | `min_difference_entity` | – (`input_number`, replaces `min_difference`) |
-| `airing_enough_minutes` | 10 |
+| `airing_enough_minutes` | – (empty = by outdoor temperature, 5 to 25) |
 | `fan_enough_minutes` | 30 |
 | `clearly_drier_above` | 2 |
+| `trend_threshold` | 3 (points per hour for the trend arrow, 0 = off) |
+| `cool_below` | 16 (°C, “cooling down” after the airing time, 0 = off) |
+| `warmer_outside_above` | 3 (°C, summer note, 0 = off) |
 
 Languages: German and English; other languages fall back to English.
 More languages are welcome as a pull request from native speakers; the texts
