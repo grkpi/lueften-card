@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.0';
+  const VERSION = '0.1.1';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
@@ -22,6 +22,7 @@
     labels_wall: ['wandklima', 'wall_climate'],
     labels_outdoor: ['aussenklima', 'outdoor_climate'],
     labels_opening: ['open2outside'],
+    labels_fan: ['lüfter', 'lufter', 'luefter', 'exhaust_fan'],
     limit_room: 60,
     limit_basement: 65,
     limit_bathroom: 70,
@@ -30,6 +31,7 @@
     min_difference: 1,
     min_difference_entity: '',
     airing_enough_minutes: 10,
+    fan_enough_minutes: 30,
     clearly_drier_above: 2
   };
 
@@ -59,7 +61,7 @@
       wall: 'Wand',
       pct: (n) => `${n} %`,
       pctSign: ' %',
-      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange.`,
+      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange.`,
       eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
       eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
@@ -91,7 +93,7 @@
       wall: 'wall',
       pct: (n) => `${n}%`,
       pctSign: '%',
-      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes.`,
+      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes.`,
       eNoRooms: 'No humidity sensor carries one of the climate labels.',
       eNoOutside: 'No humidity sensor carries the outdoor label.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
@@ -112,6 +114,7 @@
       labels_wall: 'Wandsensoren (kalte Außenwand)',
       labels_outdoor: 'Außensensor',
       labels_opening: 'Fenster und Türen nach draußen',
+      labels_fan: 'Elektrische Lüfter',
       limit_room: 'Wohnräume',
       limit_basement: 'Keller',
       limit_bathroom: 'Bäder',
@@ -120,6 +123,7 @@
       min_difference: 'Mindestabstand innen zu außen (g/m³)',
       min_difference_entity: 'Mindestabstand aus Helfer (statt fester Zahl)',
       airing_enough_minutes: 'Fenstersymbol orange ab Minuten',
+      fan_enough_minutes: 'Lüftersymbol orange ab Minuten',
       clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)'
     },
     en: {
@@ -133,6 +137,7 @@
       labels_wall: 'Wall sensors (cold outer wall)',
       labels_outdoor: 'Outdoor sensor',
       labels_opening: 'Windows and doors to the outside',
+      labels_fan: 'Electric fans',
       limit_room: 'Living rooms',
       limit_basement: 'Basement',
       limit_bathroom: 'Bathrooms',
@@ -141,11 +146,12 @@
       min_difference: 'Minimum difference inside to outside (g/m³)',
       min_difference_entity: 'Minimum difference from helper (instead of fixed number)',
       airing_enough_minutes: 'Window icon orange after minutes',
+      fan_enough_minutes: 'Fan icon orange after minutes',
       clearly_drier_above: '“Clearly drier” from difference (g/m³)'
     }
   };
 
-  const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening'];
+  const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening', 'labels_fan'];
   const OPENING_CLASSES = ['window', 'door', 'opening', 'garage_door', 'garage', 'gate'];
 
   const low = (s) => String(s == null ? '' : s).toLowerCase();
@@ -225,6 +231,8 @@
     const LL = labelList(C.labels_opening);
     const DR = num(C.urgent_above, DEFAULTS.urgent_above);
     const LR = num(C.airing_enough_minutes, DEFAULTS.airing_enough_minutes);
+    const LF = labelList(C.labels_fan);
+    const FR = num(C.fan_enough_minutes, DEFAULTS.fan_enough_minutes);
     const helper = C.min_difference_entity ? S[C.min_difference_entity] : null;
     const M = num(helper ? helper.state : null, num(C.min_difference, DEFAULTS.min_difference));
     const CLEAR = num(C.clearly_drier_above, DEFAULTS.clearly_drier_above);
@@ -277,6 +285,37 @@
       });
     }
 
+    // Electric fans: fan.*, switch.* or light.* (relays often show up as light)
+    // that is on. Label on the entity counts always. Label only on the device
+    // counts for fan.*, and for switch.*/light.* if the device has exactly one
+    // such output (config entities like a child lock do not count).
+    const FAN_DOMAINS = ['fan', 'switch', 'light'];
+    const domainOf = (k) => k.split('.')[0];
+    const outputs = {};
+    Object.keys(reg).forEach((k) => {
+      const e = reg[k];
+      if (!e || !e.device_id || e.entity_category || !FAN_DOMAINS.includes(domainOf(k))) return;
+      outputs[e.device_id] = (outputs[e.device_id] || 0) + 1;
+    });
+    const fanOn = (k) => {
+      if (!FAN_DOMAINS.includes(domainOf(k)) || S[k].state !== 'on') return false;
+      if (reg[k] && reg[k].entity_category) return false;
+      if (ownLabels(k).some((l) => LF.includes(l))) return true;
+      if (!deviceLabels(k).some((l) => LF.includes(l))) return false;
+      if (domainOf(k) === 'fan') return true;
+      const e = reg[k];
+      return !!(e && e.device_id && outputs[e.device_id] === 1);
+    };
+    const fanSince = {};
+    if (LF.length) {
+      Object.keys(S).filter(fanOn).forEach((k) => {
+        const a = areaOf(k);
+        const since = Date.parse(S[k].last_changed) || now;
+        if (a) fanSince[a] = Math.min(fanSince[a] || since, since);
+      });
+    }
+    const minutesSince = (map, area) => ((area && map[area]) ? Math.max(0, Math.floor((now - map[area]) / 60000)) : null);
+
     const deviceName = (k) => {
       const d = device(k);
       const n = d ? (d.name_by_user || d.name) : null;
@@ -305,8 +344,7 @@
       const name = (a && perArea[area] === 1)
         ? a.name + (r.type.wall ? ' (' + T.wall + ')' : '')
         : deviceName(k);
-      const open = (area && openSince[area]) ? Math.max(0, Math.floor((now - openSince[area]) / 60000)) : null;
-      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, v: v, h: h, t: t, st: st, name: name };
+      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: minutesSince(openSince, area), fan: minutesSince(fanSince, area), v: v, h: h, t: t, st: st, name: name };
     }).sort((x, y) => x.name.localeCompare(y.name, lang));
 
     const top = rooms.filter((r) => r.st >= 2).sort((a, b) => b.v - a.v);
@@ -315,10 +353,14 @@
     const max = Math.max(14, isNaN(G) ? 0 : G, ...rooms.map((r) => r.v).filter((x) => !isNaN(x)));
     const gx = (isNaN(G) ? 0 : G / max * 100).toFixed(1);
 
-    const windowBadge = (r) => {
-      if (r.open === null) return '';
-      const dur = r.open < 90 ? r.open + ' min' : Math.round(r.open / 60) + ' h';
-      return `<span class="win${r.open >= LR ? ' long' : ''}">${dur}<ha-icon icon="mdi:window-open-variant"></ha-icon></span>`;
+    const badge = (min, limit, icon) => {
+      if (min === null) return '';
+      const dur = min < 90 ? min + ' min' : Math.round(min / 60) + ' h';
+      return `<span class="win${min >= limit ? ' long' : ''}">${dur}<ha-icon icon="${icon}"></ha-icon></span>`;
+    };
+    const badges = (r) => {
+      const b = badge(r.open, LR, 'mdi:window-open-variant') + badge(r.fan, FR, 'mdi:fan');
+      return b ? `<span class="badges">${b}</span>` : '';
     };
 
     const heroClass = count === 0 ? 'ok' : (urgent > 0 ? 'urgent' : 'warn');
@@ -351,7 +393,7 @@
     const lines = top.map((r, i) => `
       <div class="line"${info(r.k)}>
         <div class="lhead">
-          <span class="lname">${i + 1}. ${esc(r.name)} ${windowBadge(r)}${r.st === 3 ? ` <span class="tag">${T.urgent}</span>` : ''}</span>
+          <span class="lname">${i + 1}. ${esc(r.name)} ${badges(r)}${r.st === 3 ? ` <span class="tag">${T.urgent}</span>` : ''}</span>
           <span class="gain s${r.st}">−${f1(r.v - G)} g/m³ ${T.possible}</span>
         </div>
         <div class="bar"><div class="fill s${r.st}" style="width:${(r.v / max * 100).toFixed(1)}%"></div><div class="mark" style="left:${gx}%"></div></div>
@@ -367,7 +409,7 @@
 
     const tile = (r) => `
       <div class="tile s${r.st}"${info(r.k)}>
-        <div class="thead"><div class="tname">${esc(r.name)}</div>${windowBadge(r)}</div>
+        <div class="thead"><div class="tname">${esc(r.name)}</div>${badges(r)}</div>
         <div class="tval">${rd(r.h)}<span>${T.pctSign}</span></div>
         <div class="small">${f1(r.v)} g/m³ · ${tempText(r.t)}</div>
       </div>`;
@@ -398,7 +440,7 @@
     if (noTemp.length) problems.push(T.eNoTemp + ': ' + noTemp.join(', ') + '.');
     const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
 
-    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR });
+    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR, fr: FR });
 
     const house = `
       <div class="panel">
@@ -484,13 +526,14 @@
     .floor { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--lc-line); }
     .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
     .tile { cursor: pointer; border-radius: 14px; padding: 14px; border: 1px solid; }
-    .thead { display: flex; align-items: center; gap: 6px; }
-    .tname { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .thead { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+    .tname { flex: 1 1 auto; min-width: 4em; max-width: 100%; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tval { font-size: 28px; font-weight: 700; line-height: 1.2; }
     .tval span { font-size: 13px; font-weight: 500; }
     .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); }
     .hint { font-size: 12px; line-height: 1.5; color: var(--lc-s2-fg); }
-    .win { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; vertical-align: middle; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--lc-blue); }
+    .badges { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex: none; vertical-align: middle; }
+    .win { display: inline-flex; align-items: center; gap: 4px; flex: none; vertical-align: middle; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--lc-blue); }
     .win.long { color: var(--lc-orange); }
     .win ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
     .s0 { --bg: var(--lc-s0-bg); --bd: var(--lc-s0-bd); --fg: var(--lc-s0-fg); }
@@ -591,7 +634,8 @@
           { name: 'labels_bathroom', selector: label },
           { name: 'labels_wall', selector: label },
           { name: 'labels_outdoor', selector: label },
-          { name: 'labels_opening', selector: label }
+          { name: 'labels_opening', selector: label },
+          { name: 'labels_fan', selector: label }
         ] },
         { name: 'sec_limits', type: 'expandable', flatten: true, expanded: false, schema: [
           { name: '', type: 'grid', schema: [
@@ -606,6 +650,7 @@
           { name: 'min_difference', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } },
           { name: 'min_difference_entity', selector: { entity: { domain: 'input_number' } } },
           { name: 'airing_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
+          { name: 'fan_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
           { name: 'clearly_drier_above', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } }
         ] }
       ];

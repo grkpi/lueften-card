@@ -39,6 +39,12 @@
         h.entities['binary_sensor.fenster_' + i] = { area_id: a, labels: ['open2outside'] };
       }
     });
+    // Badluefter: im Bad OG seit 12 min, im Bad EG seit 41 min (orange)
+    [['bad_og', 12], ['bad_eg', 41]].forEach(function (f) {
+      var k = 'fan.luefter_' + f[0];
+      h.states[k] = { state: 'on', last_changed: new Date(now - f[1] * 60000).toISOString(), attributes: {} };
+      h.entities[k] = { area_id: f[0], labels: ['luefter'] };
+    });
     h.areas.garten = { name: 'Garten' };
     h.devices.aussen = { area_id: 'garten', labels: ['aussenklima'], name: 'Außen' };
     h.states['sensor.aussen_h'] = { state: '99', attributes: { device_class: 'humidity' } };

@@ -25,6 +25,9 @@
         'binary_sensor.fenster_kinder': { state: 'on', last_changed: vor(4), attributes: { device_class: 'window' } },
         'cover.dachfenster': { state: 'open', last_changed: vor(24), attributes: { device_class: 'window' } },
         'binary_sensor.bewegung': { state: 'on', last_changed: vor(300), attributes: { device_class: 'motion' } },
+        'switch.luefter_bad': { state: 'on', last_changed: vor(35), attributes: {} },
+        'fan.badluefter_og': { state: 'on', last_changed: vor(7), attributes: {} },
+        'switch.steckdose_og': { state: 'on', last_changed: vor(100), attributes: {} },
         'input_number.luften_mindestabstand': { state: '1.0', attributes: {} }
       },
       entities: {
@@ -46,7 +49,10 @@
         'sensor.out_t': { device_id: 'd3', labels: [] },
         'binary_sensor.fenster_kinder': { device_id: 'd4', labels: ['open2outside'] },
         'cover.dachfenster': { device_id: 'd5', labels: [], area_id: 'bad' },
-        'binary_sensor.bewegung': { device_id: 'd5', labels: [] }
+        'binary_sensor.bewegung': { device_id: 'd5', labels: [] },
+        'switch.luefter_bad': { labels: ['luefter'], area_id: 'badeg' },
+        'fan.badluefter_og': { device_id: 'd12', labels: [] },
+        'switch.steckdose_og': { device_id: 'd12', labels: [] }
       },
       devices: {
         d1: { area_id: 'kinder', labels: ['raumklima'], name: 'Sensor Kinderzimmer' },
@@ -58,7 +64,8 @@
         d7: { area_id: 'schlaf', labels: ['raumklima'], name: 'Schlafzimmer' },
         d8: { area_id: 'wohn', labels: ['raumklima'], name: 'Wohnzimmer' },
         d9: { area_id: 'badeg', labels: ['badklima'], name: 'Bad' },
-        d10: { area_id: 'kueche', labels: ['raumklima'], name: 'Küche' }
+        d10: { area_id: 'kueche', labels: ['raumklima'], name: 'Küche' },
+        d12: { area_id: 'bad', labels: ['luefter'], name: 'Badlüfter OG' }
       },
       areas: {
         kinder: { name: 'Kinderzimmer', floor_id: 'og' },

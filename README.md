@@ -53,7 +53,7 @@ Ein Bereich ohne Etage erscheint unter „Ohne Etage“.
 
 ## 3. Label anlegen
 
-Das Lüften-Dashboard wird über Label gesteuert. Bitte nachfolgende sechs Label
+Das Lüften-Dashboard wird über Label gesteuert. Bitte nachfolgende sieben Label
 unter **Einstellungen → Bereiche, Labels & Zonen → Labels → Label** erstellen.
 
 | Label | Wofür | Grenze rel. Feuchte |
@@ -64,11 +64,13 @@ unter **Einstellungen → Bereiche, Labels & Zonen → Labels → Label** erstel
 | Wandklima | Sensor an einer kalten Außenwand | 70 % |
 | Aussenklima | Außensensor (Vergleichswert) | – |
 | open2outside | Fenster und Türen nach draußen, die im geöffneten Zustand einen Austausch der Raumluft mit der Außenluft ermöglichen | – |
+| Lüfter | elektrische Lüfter, z. B. im Bad | – |
 
 Die Kennung eines Labels entsteht beim Anlegen aus dem Namen („Raumklima“ wird
 `raumklima`). Die Karte erkennt ein Label an dieser Kennung und an seinem
-Namen; ein später umbenanntes Label wird also weiter gefunden. Andere Label
-lassen sich im Karten-Editor auswählen.
+Namen; ein später umbenanntes Label wird also weiter gefunden. Die englischen
+Namen (Room climate …) gehen ebenso. Andere Label lassen sich im
+Karten-Editor auswählen.
 
 ## 4. Geräte mit Label versehen
 
@@ -92,7 +94,7 @@ wird umgerechnet.
 
 **Fenster und Türen nach draußen: open2outside**
 
-Fensterkontakte, Türkontakte und Dachfenster oder Rollläden (`cover`).
+Fensterkontakte, Türkontakte, Dachfenster und Fensterantriebe (`cover`).
 Hängt das Label an der Entität, zählt sie immer. Hängt es nur am Gerät, zählen
 nur Fenster, Tür, Öffnung, Garagentor, Garage und Tor; ein Bewegungsmelder im
 selben Gerät zählt nicht. Ist ein Fenster offen, zeigt die Kachel ein
@@ -100,10 +102,21 @@ Fenstersymbol mit der Dauer; ab 10 Minuten wird es orange.
 
 Innentüren zwischen zwei Räumen bekommen **kein** Label.
 
+**Elektrische Lüfter: Lüfter**
+
+Lüfter als `fan` oder an einem Schaltaktor, den Home Assistant als `switch`
+oder `light` führt (z. B. ein Zigbee-Relais). Hängt das Label an der Entität,
+zählt sie, sobald sie eingeschaltet ist. Hängt es nur am Gerät, zählen
+`fan`-Entitäten immer, `switch` und `light` nur, wenn das Gerät genau einen
+solchen Ausgang hat; bei Aktoren mit mehreren Kanälen gehört das Label an die
+Entität des Lüfter-Kanals. Läuft ein Lüfter, zeigt die Kachel ein Lüftersymbol
+mit der Laufzeit; ab 30 Minuten wird es orange.
+
 ## 5. Jedes Gerät gehört in einen Raum
 
-Die Karte ordnet alles über den Bereich zu. **Jeder Klimasensor und jeder
-Fenster- oder Türkontakt muss einem Bereich (Raum) zugeordnet sein.**
+Die Karte ordnet alles über den Bereich zu. **Jeder Klimasensor, jeder
+Fenster- oder Türkontakt und jeder Lüfter muss einem Bereich (Raum) zugeordnet
+sein.**
 
 - Geräte: im Gerätedialog den Bereich wählen.
 - Helfer (z. B. ein Template-Sensor, der eine Feuchte oder einen
@@ -111,8 +124,8 @@ Fenster- oder Türkontakt muss einem Bereich (Raum) zugeordnet sein.**
   Einstellungen der Entität wählen.
 - Hat eine Entität einen eigenen Bereich, gilt dieser vor dem des Geräts.
 
-Fehlt der Bereich, steht die Kachel unter „Ohne Etage“, das Fenstersymbol
-fehlt und die Temperatur wird unter Umständen nicht gefunden. Unten in der
+Fehlt der Bereich, steht die Kachel unter „Ohne Etage“, Fenster- und
+Lüftersymbol fehlen und die Temperatur wird unter Umständen nicht gefunden. Unten in der
 Karte steht dann „Ohne Bereich: …“ oder „Ohne Temperatur: …“.
 
 Die Kachel heißt wie der Bereich. Hat ein Bereich mehrere Feuchtesensoren,
@@ -137,6 +150,8 @@ braucht keinen Bereich.
 - **Beobachten:** weniger als 5 Punkte unter der Grenze.
 - Der Kopftext sagt „deutlich trockener“ ab 2 g/m³ Abstand, darunter „etwas
   trockener“.
+- **Fenstersymbol:** ein Fenster nach draußen ist offen; ab 10 Minuten orange.
+- **Lüftersymbol:** ein elektrischer Lüfter läuft; ab 30 Minuten orange.
 
 Tippen auf eine Kachel, eine Zeile der Rangliste oder die Außenreferenz öffnet
 den Verlauf des Feuchtesensors.
@@ -154,11 +169,13 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | `labels_wall` | `wandklima`, `wall_climate` |
 | `labels_outdoor` | `aussenklima`, `outdoor_climate` |
 | `labels_opening` | `open2outside` |
+| `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
 | `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
 | `urgent_above` | 5 |
 | `min_difference` | 1 |
 | `min_difference_entity` | – (`input_number`, ersetzt `min_difference`) |
 | `airing_enough_minutes` | 10 |
+| `fan_enough_minutes` | 30 |
 | `clearly_drier_above` | 2 |
 
 Sprachen: Deutsch und Englisch, andere Sprachen fallen auf Englisch zurück.
@@ -168,28 +185,176 @@ Sprachen: Deutsch und Englisch, andere Sprachen fallen auf Englisch zurück.
 ## English
 
 The card shows in which rooms airing out helps right now. It compares the
-absolute humidity inside with the outside air and only recommends airing when
-the outside air is drier. Everything comes from Home Assistant: floors, areas
-(rooms) and labels. A room appears through its humidity sensor as soon as that
-sensor carries a label and is assigned to an area. Each room also needs a
-temperature sensor for the comparison with outside.
+absolute humidity inside with the outside air. It only recommends airing out
+when the air outside is drier. It takes everything from Home Assistant:
+floors, areas (rooms) and labels.
 
-**Install (Home Assistant 2026.11+):** Settings → Marketplace → Add from link
-→ `https://github.com/grkpi/lueften-card`, type Dashboard → Install. Reload
-the browser.
+A room appears on the card through its humidity sensor: as soon as that sensor
+carries a label and is assigned to an area, the room shows up on the card. For
+the comparison with outside, each room also needs a temperature sensor.
 
-**Set up:**
+![Lüften Card on a desktop](https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-desktop.png)
 
-1. Create floors (with level) and areas assigned to them; this builds the
-   house view.
-2. Create labels (default IDs in the YAML table above; the English IDs
-   `room_climate`, `basement_climate`, `bathroom_climate`, `wall_climate`,
-   `outdoor_climate` work as well).
-3. Put them on the humidity/temperature sensors (device or entity) and
-   `open2outside` on windows/doors to the outside.
-4. Assign every sensor and contact to an area; helpers without a device get
-   the area on the entity.
-5. Add the card; all options are in the visual editor.
+*Example house, readings made up. The colours follow the Home Assistant theme
+(dark at the top, light below in section 6).*
+
+### 1. Install (Home Assistant 2026.11 or later)
+
+1. Open **Settings → Marketplace**.
+2. In the menu at the top right (three vertical dots), choose **Custom
+   repositories**.
+3. Choose the **Add from link** button.
+4. Enter `https://github.com/grkpi/lueften-card` as **GitHub link** and choose
+   **Add**. If Home Assistant asks for the type: choose **Dashboard** and
+   **Add** again.
+5. Open the **Lüften Card** page, choose **Install**, check the version,
+   **Install** again.
+6. Reload the browser (in the app: restart the app).
+
+The card is added as a dashboard resource automatically. Only if you manage
+resources in YAML do you add it yourself:
+`/local/community/lueften-card/lueften-card.js`, type `module`.
+
+Without the Marketplace: copy `dist/lueften-card.js` to `/config/www/` and add
+`/local/lueften-card.js` as a resource of type `module`.
+
+### 2. Create floors and rooms: this builds the house view
+
+The card draws the house in cross-section: each floor a row, each room on it a
+tile. For this, Home Assistant needs floors with areas on them.
+
+1. Open **Settings → Areas, labels & zones**.
+2. Create a **floor** for each storey and give it a **level**, e.g. basement
+   `-1`, ground floor `0`, first floor `1`. The highest level is at the top.
+3. Create each room as an **area** and assign it to its floor.
+
+An area without a floor appears under “No floor”.
+
+### 3. Create labels
+
+The card is controlled by labels. Create the following seven labels under
+**Settings → Areas, labels & zones → Labels → Create label**.
+
+| Label | Purpose | Limit rel. humidity |
+|---|---|---|
+| Room climate | living rooms | 60 % |
+| Basement climate | basement rooms | 65 % |
+| Bathroom climate | bathrooms | 70 % |
+| Wall climate | sensor on a cold outer wall | 70 % |
+| Outdoor climate | outdoor sensor (reference value) | – |
+| open2outside | windows and doors to the outside which, when open, let the room air exchange with the outside air | – |
+| Exhaust fan | electric fans, e.g. in the bathroom | – |
+
+A label's ID is created from its name when you create it (“Room climate”
+becomes `room_climate`). The card recognises a label by this ID and by its
+name, so a label renamed later is still found. The German names (Raumklima …)
+work as well. A label named just “Fan” (`fan`) is not recognised by default.
+Other labels can be chosen in the card editor.
+
+### 4. Put labels on devices
+
+A label can be on the **device** or on a single **entity**. On the device:
+**Settings → Devices & services → Devices**, open the device, pencil,
+**Labels**. On an entity: in the entity's settings dialog (gear).
+
+**Climate sensors (humidity and temperature)**
+
+- in a living room: **Room climate**
+- in the basement: **Basement climate**
+- in the bathroom: **Bathroom climate**
+- on the cold outer wall: **Wall climate** (own tile marked “(wall)”)
+- outside: **Outdoor climate** (exactly one)
+
+Each humidity sensor (device class *Humidity*) with one of these labels
+becomes a tile. The card takes the temperature from the same device; if it has
+none, from a temperature sensor in the same area with the same label. °F is
+converted.
+
+**Windows and doors to the outside: open2outside**
+
+Window contacts, door contacts, roof windows and window actuators (`cover`).
+If the label is on the entity, it always counts. If it is only on the device,
+only window, door, opening, garage door, garage and gate count; a motion
+sensor in the same device does not. While a window is open, the tile shows a
+window icon with the duration; after 10 minutes it turns orange.
+
+Interior doors between two rooms get **no** label.
+
+**Electric fans: Exhaust fan**
+
+Fans as `fan`, or on a switching actuator that Home Assistant lists as
+`switch` or `light` (e.g. a Zigbee relay). If the label is on the entity, it
+counts as soon as it is switched on. If it is only on the device, `fan`
+entities always count, `switch` and `light` only if the device has exactly one
+such output; on actuators with several channels, put the label on the entity
+of the fan channel. While a fan is running, the tile shows a fan icon with the
+runtime; after 30 minutes it turns orange.
+
+### 5. Every device belongs to a room
+
+The card sorts everything by area. **Every climate sensor, every window or
+door contact and every fan must be assigned to an area (room).**
+
+- Devices: choose the area in the device dialog.
+- Helpers (e.g. a template sensor that provides a humidity or a window state)
+  have no device: choose the area directly in the entity's settings.
+- If an entity has its own area, it takes precedence over the device's area.
+
+If the area is missing, the tile is listed under “No floor”, the window and
+fan icons are missing and the temperature may not be found. At the bottom of
+the card it then says “Without area: …” or “Without temperature: …”.
+
+The tile is named after the area. If an area has several humidity sensors,
+each tile carries the device name.
+
+### 6. Add the card to a dashboard
+
+<img src="https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-smartphone.png" alt="Lüften Card on a smartphone, light theme" width="260" align="right">
+
+Dashboard → **Edit** → **Add card** → **Lüften Card**. It looks best on its
+own in a view of type **Panel (single card)**.
+
+Limits, labels and the minimum difference are set in the card editor. The
+minimum difference can also come from a helper of type Number
+(`input_number`); this helper needs no area.
+
+### Rules
+
+- **Worth airing:** relative humidity above the limit **and** the room holds
+  at least 1 g/m³ more moisture than the outside air.
+- **Urgent:** more than 5 points above the limit.
+- **Watch:** less than 5 points below the limit.
+- The headline says “clearly drier” from a difference of 2 g/m³, below that
+  “slightly drier”.
+- **Window icon:** a window to the outside is open; orange after 10 minutes.
+- **Fan icon:** an electric fan is running; orange after 30 minutes.
+
+Tapping a tile, a row of the ranking or the outdoor reference opens the
+history of the humidity sensor.
+
+### Settings in YAML
+
+Everything can be set in the editor. For those who write YAML:
+
+| Key | Default |
+|---|---|
+| `title` | `Lüften` |
+| `labels_room` | `raumklima`, `room_climate` |
+| `labels_basement` | `kellerklima`, `basement_climate` |
+| `labels_bathroom` | `badklima`, `bathroom_climate` |
+| `labels_wall` | `wandklima`, `wall_climate` |
+| `labels_outdoor` | `aussenklima`, `outdoor_climate` |
+| `labels_opening` | `open2outside` |
+| `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
+| `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
+| `urgent_above` | 5 |
+| `min_difference` | 1 |
+| `min_difference_entity` | – (`input_number`, replaces `min_difference`) |
+| `airing_enough_minutes` | 10 |
+| `fan_enough_minutes` | 30 |
+| `clearly_drier_above` | 2 |
+
+Languages: German and English; other languages fall back to English.
 
 <!-- ha-marketplace:exclude-start -->
 ## Entwicklung

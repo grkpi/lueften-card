@@ -18,7 +18,7 @@ ok(tde.includes('Davon 1 dringend'), 'dringend gezaehlt');
 ok(/1\. Bad OG/.test(tde), 'Rangliste: Bad zuerst');
 ok(tde.includes('24 min'), 'Dachfenster-Dauer');
 ok(tde.includes('4 min'), 'Kinderfenster-Dauer');
-ok((de.match(/class="win long"/g) || []).length === 2, 'ab 10 min orange (Kachel + Zeile)');
+ok((de.match(/class="win long">\d+ min<ha-icon icon="mdi:window-open-variant"/g) || []).length === 2, 'Fenster ab 10 min orange (Kachel + Zeile)');
 ok(!de.includes('300 min') && !de.includes('5 h'), 'Bewegungsmelder zaehlt nicht');
 ok(tde.includes('Kinderzimmer') && !tde.includes('Sensor Kinderzimmer'), 'ein Sensor im Bereich: Bereichsname');
 ok(tde.includes('Erdgeschoss') && tde.includes('Wohnzimmer') && tde.includes('Küche'), 'Erdgeschoss mit Raeumen');
@@ -27,6 +27,35 @@ ok(/1,0 g\/m³/.test(tde), 'Zahlformat de, Helferwert');
 ok(!tde.includes('Ohne Temperatur'), 'alle Raeume mit Temperatur');
 ok(de.indexOf('Obergeschoss') < de.indexOf('Erdgeschoss') && de.indexOf('Erdgeschoss') < de.indexOf('>Keller<'), 'Etagen nach level absteigend');
 ok(!/\$\{|undefined|NaN/.test(de), 'keine offenen Platzhalter');
+
+// Elektrische Luefter
+const tile = (html, name) => { const i = html.indexOf('<div class="tname">' + name + '</div>'); return html.slice(i, html.indexOf('</div>\n        <div class="tval">', i)); };
+const badOG = tile(de, 'Bad OG'), badEG = tile(de, 'Bad');
+ok(/7 min<ha-icon icon="mdi:fan">/.test(badOG) && /class="win">7 min/.test(badOG), 'Luefter am Geraet (fan.*): 7 min, blau');
+ok(/24 min<ha-icon icon="mdi:window-open-variant">/.test(badOG), 'Fenster und Luefter nebeneinander');
+ok(/class="win long">35 min<ha-icon icon="mdi:fan">/.test(badEG), 'Luefter an der Entitaet (switch.*): ab 30 min orange');
+ok(!de.includes('100 min') && !de.includes('2 h'), 'switch nur mit Geraete-Label zaehlt nicht');
+ok(tde.includes('Lüftersymbol') && tde.includes('ab 30 Minuten wird es orange'), 'Regeltext Luefter');
+const h5 = beispiel('de', now);
+h5.devices.d12.labels = ['label_7'];
+h5.entities['switch.luefter_bad'].labels = ['label_7'];
+ok(!card.buildHtml(h5, {}, now).includes('mdi:fan'), 'unbekannte Kennung ohne Namensliste');
+ok((card.buildHtml(h5, {}, now, { label_7: 'lüfter' }).match(/mdi:fan/g) || []).length === 3, 'Label „Lüfter“ ueber den Namen gefunden (2 Kacheln + Rangliste)');
+ok(!card.buildHtml(beispiel('de', now), { labels_fan: [] }, now).includes('mdi:fan'), 'ohne Luefter-Label kein Symbol');
+
+// Relais als light (z. B. Sonoff 01MINIZB): Label nur am Geraet, ein Ausgang
+const h6 = beispiel('de', now);
+h6.states['light.luefter_keller'] = { state: 'on', last_changed: new Date(now - 5 * 60000).toISOString(), attributes: {} };
+h6.entities['light.luefter_keller'] = { device_id: 'd13', labels: [] };
+h6.states['switch.kindersicherung'] = { state: 'on', last_changed: new Date(now - 500 * 60000).toISOString(), attributes: {} };
+h6.entities['switch.kindersicherung'] = { device_id: 'd13', labels: [], entity_category: 'config' };
+h6.devices.d13 = { area_id: 'keller', labels: ['lufter', 'steckdose'], name: 'Lüfter Wäschekeller' };
+const k6 = tile(card.buildHtml(h6, {}, now), 'Keller');
+ok(/5 min<ha-icon icon="mdi:fan">/.test(k6), 'light mit Geraete-Label (ein Ausgang) zaehlt');
+h6.entities['light.zweiter_kanal'] = { device_id: 'd13', labels: [] };
+ok(!/mdi:fan/.test(tile(card.buildHtml(h6, {}, now), 'Keller')), 'Geraet mit zwei Ausgaengen: Label muss an die Entitaet');
+h6.entities['light.luefter_keller'].labels = ['lufter'];
+ok(/5 min<ha-icon icon="mdi:fan">/.test(tile(card.buildHtml(h6, {}, now), 'Keller')), 'light mit Entitaets-Label zaehlt');
 
 const en = text(card.buildHtml(beispiel('en-GB', now), {}, now));
 ok(en.includes('rooms to air out now') && en.includes('Biggest effect first'), 'Texte en');
