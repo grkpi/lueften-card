@@ -92,6 +92,12 @@ mit einem dieser Label. Die Temperatur nimmt die Karte vom selben Gerät; hat
 es keine, einen Temperatursensor im selben Bereich mit demselben Label. °F
 wird umgerechnet.
 
+**Ohne Außensensor:** Trägt kein Sensor das Label Aussenklima, nimmt die Karte
+Feuchte und Temperatur aus einer Wetter-Entität (`weather`), z. B. der von
+Met.no. Ohne Einstellung nimmt sie die erste, die beide Werte liefert; eine
+bestimmte lässt sich im Karten-Editor wählen. Die Referenz heißt dann
+„Referenz draußen (Wetter)“.
+
 **Fenster und Türen nach draußen: open2outside**
 
 Fensterkontakte, Türkontakte, Dachfenster und Fensterantriebe (`cover`).
@@ -99,6 +105,16 @@ Hängt das Label an der Entität, zählt sie immer. Hängt es nur am Gerät, zä
 nur Fenster, Tür, Öffnung, Garagentor, Garage und Tor; ein Bewegungsmelder im
 selben Gerät zählt nicht. Ist ein Fenster offen, zeigt die Kachel ein
 Fenstersymbol mit der Dauer; ab 10 Minuten wird es orange.
+
+Rot wird das Fenstersymbol, wenn draußen die Luft feuchter ist als drinnen.
+Die Kachel sagt dann „Schließen: draußen feuchter“, und links steht der Kasten
+„Fenster schließen“.
+
+Heizt bei offenem Fenster im selben Bereich ein Thermostat (`climate`, das
+gerade heizt; meldet es das nicht, zählt der Modus Heizen), zeigt die Kachel
+neben dem Fenster ein Heizkörpersymbol, die Rangliste dazu „Heizung läuft“. Ob
+sich das Abdrehen lohnt, entscheidet jeder selbst.
+Thermostate brauchen kein Label, nur den Bereich.
 
 Innentüren zwischen zwei Räumen bekommen **kein** Label.
 
@@ -115,8 +131,8 @@ mit der Laufzeit; ab 30 Minuten wird es orange.
 ## 5. Jedes Gerät gehört in einen Raum
 
 Die Karte ordnet alles über den Bereich zu. **Jeder Klimasensor, jeder
-Fenster- oder Türkontakt und jeder Lüfter muss einem Bereich (Raum) zugeordnet
-sein.**
+Fenster- oder Türkontakt, jeder Lüfter und jedes Thermostat muss einem Bereich
+(Raum) zugeordnet sein.**
 
 - Geräte: im Gerätedialog den Bereich wählen.
 - Helfer (z. B. ein Template-Sensor, der eine Feuchte oder einen
@@ -151,6 +167,9 @@ braucht keinen Bereich.
 - Der Kopftext sagt „deutlich trockener“ ab 2 g/m³ Abstand, darunter „etwas
   trockener“.
 - **Fenstersymbol:** ein Fenster nach draußen ist offen; ab 10 Minuten orange.
+- **Fenstersymbol rot:** Fenster schließen, draußen ist die Luft feuchter als
+  drinnen.
+- **Heizkörpersymbol:** bei offenem Fenster heizt im Raum ein Thermostat.
 - **Lüftersymbol:** ein elektrischer Lüfter läuft; ab 30 Minuten orange.
 
 Tippen auf eine Kachel, eine Zeile der Rangliste oder die Außenreferenz öffnet
@@ -168,6 +187,7 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | `labels_bathroom` | `badklima`, `bathroom_climate` |
 | `labels_wall` | `wandklima`, `wall_climate` |
 | `labels_outdoor` | `aussenklima`, `outdoor_climate` |
+| `weather_entity` | – (`weather`, nur ohne Außensensor; leer = automatisch) |
 | `labels_opening` | `open2outside` |
 | `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
 | `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
@@ -179,6 +199,8 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | `clearly_drier_above` | 2 |
 
 Sprachen: Deutsch und Englisch, andere Sprachen fallen auf Englisch zurück.
+Weitere Sprachen gern als Pull Request von Muttersprachlern; die Texte stehen
+in `TEXT` und `EDITOR_TEXT` in `dist/lueften-card.js`.
 
 ---
 
@@ -270,6 +292,12 @@ becomes a tile. The card takes the temperature from the same device; if it has
 none, from a temperature sensor in the same area with the same label. °F is
 converted.
 
+**Without an outdoor sensor:** if no sensor carries the Outdoor climate label,
+the card takes humidity and temperature from a weather entity (`weather`),
+e.g. the one from Met.no. Without a setting it takes the first one that
+provides both values; a specific one can be chosen in the card editor. The
+reference is then called “Outdoor reference (weather)”.
+
 **Windows and doors to the outside: open2outside**
 
 Window contacts, door contacts, roof windows and window actuators (`cover`).
@@ -277,6 +305,15 @@ If the label is on the entity, it always counts. If it is only on the device,
 only window, door, opening, garage door, garage and gate count; a motion
 sensor in the same device does not. While a window is open, the tile shows a
 window icon with the duration; after 10 minutes it turns orange.
+
+The window icon turns red when the air outside holds more moisture than
+inside. The tile then says “Close: more humid outside”, and the box “Close
+windows” appears on the left.
+
+If a thermostat in the same area is heating while a window is open (`climate`
+that is heating right now; if it does not report that, the heat mode counts),
+the tile shows a radiator icon next to the window, the ranking adds “Heating
+is on”. Whether turning it off is worth it is up to you. Thermostats need no label, only the area.
 
 Interior doors between two rooms get **no** label.
 
@@ -293,7 +330,8 @@ runtime; after 30 minutes it turns orange.
 ### 5. Every device belongs to a room
 
 The card sorts everything by area. **Every climate sensor, every window or
-door contact and every fan must be assigned to an area (room).**
+door contact, every fan and every thermostat must be assigned to an area
+(room).**
 
 - Devices: choose the area in the device dialog.
 - Helpers (e.g. a template sensor that provides a humidity or a window state)
@@ -327,6 +365,10 @@ minimum difference can also come from a helper of type Number
 - The headline says “clearly drier” from a difference of 2 g/m³, below that
   “slightly drier”.
 - **Window icon:** a window to the outside is open; orange after 10 minutes.
+- **Window icon red:** close the window, the air outside holds more moisture
+  than inside.
+- **Radiator icon:** a thermostat in the room is heating while a window is
+  open.
 - **Fan icon:** an electric fan is running; orange after 30 minutes.
 
 Tapping a tile, a row of the ranking or the outdoor reference opens the
@@ -344,6 +386,7 @@ Everything can be set in the editor. For those who write YAML:
 | `labels_bathroom` | `badklima`, `bathroom_climate` |
 | `labels_wall` | `wandklima`, `wall_climate` |
 | `labels_outdoor` | `aussenklima`, `outdoor_climate` |
+| `weather_entity` | – (`weather`, only without an outdoor sensor; empty = automatic) |
 | `labels_opening` | `open2outside` |
 | `labels_fan` | `lüfter`, `lufter`, `luefter`, `exhaust_fan` |
 | `limit_room`, `limit_basement`, `limit_bathroom`, `limit_wall` | 60, 65, 70, 70 |
@@ -355,6 +398,8 @@ Everything can be set in the editor. For those who write YAML:
 | `clearly_drier_above` | 2 |
 
 Languages: German and English; other languages fall back to English.
+More languages are welcome as a pull request from native speakers; the texts
+are in `TEXT` and `EDITOR_TEXT` in `dist/lueften-card.js`.
 
 <!-- ha-marketplace:exclude-start -->
 ## Entwicklung
@@ -362,7 +407,8 @@ Languages: German and English; other languages fall back to English.
 `node test/test.js` prüft die Karte mit erfundenen Beispieldaten (de, en, fr).
 `test/vorschau.html` zeigt sie im Browser (über einen lokalen Webserver
 öffnen), `test/vorschau.html?haus` mit dem Beispielhaus der Vorschaubilder in
-`docs/`, `?haus-hell` dasselbe im hellen Theme.
+`docs/`, `?haus-hell` dasselbe im hellen Theme, `?neu` mit Wetter-Entität und
+laufender Heizung bei offenem Fenster.
 <!-- ha-marketplace:exclude-end -->
 
 ## Lizenz

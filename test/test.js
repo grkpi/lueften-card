@@ -29,7 +29,7 @@ ok(de.indexOf('Obergeschoss') < de.indexOf('Erdgeschoss') && de.indexOf('Erdgesc
 ok(!/\$\{|undefined|NaN/.test(de), 'keine offenen Platzhalter');
 
 // Elektrische Luefter
-const tile = (html, name) => { const i = html.indexOf('<div class="tname">' + name + '</div>'); return html.slice(i, html.indexOf('</div>\n        <div class="tval">', i)); };
+const tile = (html, name) => { const i = html.indexOf('<div class="tname">' + name + '</div>'); return html.slice(i, html.indexOf('\n      </div>', i)); };
 const badOG = tile(de, 'Bad OG'), badEG = tile(de, 'Bad');
 ok(/7 min<ha-icon icon="mdi:fan">/.test(badOG) && /class="win">7 min/.test(badOG), 'Luefter am Geraet (fan.*): 7 min, blau');
 ok(/24 min<ha-icon icon="mdi:window-open-variant">/.test(badOG), 'Fenster und Luefter nebeneinander');
@@ -98,5 +98,45 @@ ok(text(card.buildHtml(beispiel('de', now), { labels_bathroom: 'xyz, BADKLIMA' }
 
 // Magnus: 20 °C, 50 % -> rund 8,6 g/m³
 ok(Math.abs(card.absolute(20, 50) - 8.6) < 0.1, 'Magnus-Formel');
+
+// Wetter-Entitaet als Aussenwert, wenn kein Aussensensor das Label traegt
+const w = beispiel('de', now);
+w.devices.d3.labels = [];
+ok(text(card.buildHtml(w, {}, now)).includes('Kein Feuchtesensor trägt das Außen-Label'), 'ohne Aussensensor und Wetter: Hinweis');
+w.states['weather.forecast_home'] = { state: 'rainy', attributes: { temperature: 43, temperature_unit: '°F', humidity: 98 } };
+const xw = card.buildHtml(w, {}, now), tw = text(xw);
+ok(tw.includes('Referenz draußen (Wetter)') && /43 °F/.test(tw) && /7,\d g\/m³/.test(tw), 'Wetter-Entitaet automatisch, °F umgerechnet');
+ok(xw.includes('data-entity="weather.forecast_home"'), 'Tippen auf die Referenz oeffnet die Wetter-Entitaet');
+ok(!tw.includes('Kein Feuchtesensor trägt das Außen-Label'), 'mit Wetter kein Hinweis');
+ok(text(card.buildHtml(w, { weather_entity: 'weather.gibts_nicht' }, now)).includes('Kein Feuchtesensor trägt das Außen-Label'), 'eingestellte Wetter-Entitaet fehlt: keine stille Ersatzwahl');
+ok(!text(card.buildHtml(beispiel('de', now), {}, now)).includes('(Wetter)'), 'Aussensensor geht vor');
+
+// Fenster offen, aber draussen feuchter: Fenster schliessen
+const fz = beispiel('de', now);
+fz.states['sensor.out_t'].state = '25';
+fz.states['sensor.out_h'].state = '90';
+const xf = card.buildHtml(fz, {}, now);
+ok(/class="win close">4 min<ha-icon icon="mdi:window-open-variant"/.test(tile(xf, 'Kinderzimmer')), 'Fenster rot, wenn draussen feuchter');
+ok(text(xf).includes('Fenster schließen') && text(xf).includes('Schließen: draußen feuchter'), 'Hinweis Fenster schliessen');
+ok(xf.includes('data-entity="binary_sensor.fenster_kinder"'), 'Zeile oeffnet den Fensterkontakt');
+ok(!/class="win close"/.test(tile(xf, 'Schlafzimmer')) && !de.includes('closepanel') && !de.includes('win close'), 'ohne offenes Fenster oder draussen trockener: nichts');
+
+// Fenster offen, Heizung laeuft: nur Hinweis, Symbol bleibt
+const hz = beispiel('de', now);
+hz.states['climate.kinder'] = { state: 'heat', attributes: { hvac_action: 'heating' } };
+hz.entities['climate.kinder'] = { device_id: 'd14', labels: [] };
+hz.devices.d14 = { area_id: 'kinder', labels: [], name: 'Thermostat' };
+const xh = card.buildHtml(hz, {}, now);
+ok(/class="win">4 min/.test(tile(xh, 'Kinderzimmer')) && !xh.includes('win close') && !xh.includes('closepanel'), 'Heizung: Fenstersymbol nicht rot, kein Kasten');
+ok(/4 min<ha-icon icon="mdi:window-open-variant"><\/ha-icon><\/span><span class="win heat"[^>]*><ha-icon icon="mdi:radiator">/.test(tile(xh, 'Kinderzimmer')), 'Heizkoerpersymbol neben dem Fenster');
+ok((xh.match(/mdi:radiator/g) || []).length === 2 && (xh.match(/class="note">Heizung läuft</g) || []).length === 1, 'Symbol an Kachel und Rangliste, Text nur in der Rangliste');
+ok(!/mdi:radiator/.test(tile(xh, 'Bad OG')), 'nur im Bereich mit Thermostat');
+hz.states['climate.kinder'].attributes.hvac_action = 'idle';
+ok(!card.buildHtml(hz, {}, now).includes('mdi:radiator'), 'Thermostat im Leerlauf zaehlt nicht');
+hz.states['climate.kinder'].attributes = {};
+ok(card.buildHtml(hz, {}, now).includes('mdi:radiator'), 'ohne hvac_action: Modus heat zaehlt');
+const he = text(card.buildHtml(Object.assign(hz, { locale: { language: 'en' } }), {}, now));
+ok(he.includes('Heating is on'), 'Text en Heizung');
+ok(text(card.buildHtml(Object.assign(fz, { locale: { language: 'en' } }), {}, now)).includes('Close: more humid outside'), 'Text en Schliessen');
 
 console.log('ok', n, 'Pruefungen');

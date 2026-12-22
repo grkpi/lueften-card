@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.1';
+  const VERSION = '0.2.0';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
@@ -30,6 +30,7 @@
     urgent_above: 5,
     min_difference: 1,
     min_difference_entity: '',
+    weather_entity: '',
     airing_enough_minutes: 10,
     fan_enough_minutes: 30,
     clearly_drier_above: 2
@@ -40,6 +41,11 @@
       title: 'Lüften',
       subtitle: 'Wo steckt gerade zu viel Feuchtigkeit im Haus?',
       outside: 'Referenz draußen',
+      outsideWeather: 'Referenz draußen (Wetter)',
+      closeTitle: 'Fenster schließen',
+      close: 'Schließen',
+      whyHumid: 'draußen feuchter',
+      heatOn: 'Heizung läuft',
       ok: 'Alles gut',
       one: 'Raum jetzt lüften',
       many: 'Räume jetzt lüften',
@@ -61,9 +67,9 @@
       wall: 'Wand',
       pct: (n) => `${n} %`,
       pctSign: ' %',
-      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange.`,
+      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung.`,
       eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
-      eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label.',
+      eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label, und keine Wetter-Entität liefert Feuchte und Temperatur.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
       eNoArea: 'Ohne Bereich',
       eNoTemp: 'Ohne Temperatur'
@@ -72,6 +78,11 @@
       title: 'Lüften',
       subtitle: 'Where is there too much moisture in the house right now?',
       outside: 'Outdoor reference',
+      outsideWeather: 'Outdoor reference (weather)',
+      closeTitle: 'Close windows',
+      close: 'Close',
+      whyHumid: 'more humid outside',
+      heatOn: 'Heating is on',
       ok: 'All good',
       one: 'room to air out now',
       many: 'rooms to air out now',
@@ -93,9 +104,9 @@
       wall: 'wall',
       pct: (n) => `${n}%`,
       pctSign: '%',
-      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes.`,
+      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes. Red means: close the window, the air outside holds more moisture than inside. The radiator icon shows that the heating in the room is on while a window is open.`,
       eNoRooms: 'No humidity sensor carries one of the climate labels.',
-      eNoOutside: 'No humidity sensor carries the outdoor label.',
+      eNoOutside: 'No humidity sensor carries the outdoor label, and no weather entity provides humidity and temperature.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
       eNoArea: 'Without area',
       eNoTemp: 'Without temperature'
@@ -113,6 +124,7 @@
       labels_bathroom: 'Bäder',
       labels_wall: 'Wandsensoren (kalte Außenwand)',
       labels_outdoor: 'Außensensor',
+      weather_entity: 'Wetter-Entität, falls kein Außensensor (leer = automatisch)',
       labels_opening: 'Fenster und Türen nach draußen',
       labels_fan: 'Elektrische Lüfter',
       limit_room: 'Wohnräume',
@@ -136,6 +148,7 @@
       labels_bathroom: 'Bathrooms',
       labels_wall: 'Wall sensors (cold outer wall)',
       labels_outdoor: 'Outdoor sensor',
+      weather_entity: 'Weather entity if there is no outdoor sensor (empty = automatic)',
       labels_opening: 'Windows and doors to the outside',
       labels_fan: 'Electric fans',
       limit_room: 'Living rooms',
@@ -262,8 +275,24 @@
     const tempText = (t) => (isNaN(t.value) ? '–' : rd(t.value) + ' ' + esc(t.unit));
 
     const outId = LA.length ? Object.keys(S).find((k) => isClass(k, 'humidity') && has(k, LA) && !isNaN(parseFloat(S[k].state))) : null;
-    const gH = outId ? parseFloat(S[outId].state) : NaN;
-    const gT = outId ? tempOf(outId) : { c: NaN, value: NaN, unit: '' };
+    // Without an outdoor sensor: a weather entity (the configured one, otherwise
+    // the first that provides humidity and temperature).
+    const weatherOk = (k) => !!(k && k.startsWith('weather.') && S[k] && S[k].attributes &&
+      !isNaN(parseFloat(S[k].attributes.humidity)) && !isNaN(parseFloat(S[k].attributes.temperature)));
+    const wId = outId ? null : (C.weather_entity ? (weatherOk(C.weather_entity) ? C.weather_entity : null) : (Object.keys(S).sort().find(weatherOk) || null));
+    const refId = outId || wId;
+    let gH = NaN;
+    let gT = { c: NaN, value: NaN, unit: '' };
+    if (outId) {
+      gH = parseFloat(S[outId].state);
+      gT = tempOf(outId);
+    } else if (wId) {
+      const wa = S[wId].attributes;
+      const value = parseFloat(wa.temperature);
+      const unit = wa.temperature_unit || '°C';
+      gH = parseFloat(wa.humidity);
+      gT = { c: /F/i.test(unit) ? (value - 32) * 5 / 9 : value, value: value, unit: unit };
+    }
     const G = absolute(gT.c, gH);
 
     const isOpen = (k) => {
@@ -277,13 +306,25 @@
       return OPENING_CLASSES.includes(S[k].attributes && S[k].attributes.device_class);
     };
     const openSince = {};
+    const openId = {};
     if (LL.length) {
       Object.keys(S).filter((k) => isOpen(k) && airs(k)).forEach((k) => {
         const a = areaOf(k);
         const since = Date.parse(S[k].last_changed) || now;
-        if (a) openSince[a] = Math.min(openSince[a] || since, since);
+        if (a && !(openSince[a] <= since)) { openSince[a] = since; openId[a] = k; }
       });
     }
+
+    // Heating in the area: a thermostat (climate.*) that is heating right now;
+    // without hvac_action, one in mode heat.
+    const heating = {};
+    Object.keys(S).forEach((k) => {
+      if (!k.startsWith('climate.')) return;
+      const at = S[k].attributes || {};
+      const on = at.hvac_action ? ['heating', 'preheating'].includes(at.hvac_action) : S[k].state === 'heat';
+      const a = areaOf(k);
+      if (on && a) heating[a] = true;
+    });
 
     // Electric fans: fan.*, switch.* or light.* (relays often show up as light)
     // that is on. Label on the entity counts always. Label only on the device
@@ -344,7 +385,11 @@
       const name = (a && perArea[area] === 1)
         ? a.name + (r.type.wall ? ' (' + T.wall + ')' : '')
         : deviceName(k);
-      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: minutesSince(openSince, area), fan: minutesSince(fanSince, area), v: v, h: h, t: t, st: st, name: name };
+      const open = minutesSince(openSince, area);
+      const close = [];
+      if (open !== null && !isNaN(G) && !isNaN(v) && G > v) close.push(T.whyHumid);
+      const heat = open !== null && !!heating[area];
+      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, close: close, heat: heat, fan: minutesSince(fanSince, area), v: v, h: h, t: t, st: st, name: name };
     }).sort((x, y) => x.name.localeCompare(y.name, lang));
 
     const top = rooms.filter((r) => r.st >= 2).sort((a, b) => b.v - a.v);
@@ -353,13 +398,14 @@
     const max = Math.max(14, isNaN(G) ? 0 : G, ...rooms.map((r) => r.v).filter((x) => !isNaN(x)));
     const gx = (isNaN(G) ? 0 : G / max * 100).toFixed(1);
 
-    const badge = (min, limit, icon) => {
+    const badge = (min, limit, icon, close) => {
       if (min === null) return '';
       const dur = min < 90 ? min + ' min' : Math.round(min / 60) + ' h';
-      return `<span class="win${min >= limit ? ' long' : ''}">${dur}<ha-icon icon="${icon}"></ha-icon></span>`;
+      return `<span class="win${close ? ' close' : (min >= limit ? ' long' : '')}">${dur}<ha-icon icon="${icon}"></ha-icon></span>`;
     };
     const badges = (r) => {
-      const b = badge(r.open, LR, 'mdi:window-open-variant') + badge(r.fan, FR, 'mdi:fan');
+      const heat = r.heat ? `<span class="win heat" title="${T.heatOn}"><ha-icon icon="mdi:radiator"></ha-icon></span>` : '';
+      const b = badge(r.open, LR, 'mdi:window-open-variant', r.close.length > 0) + heat + badge(r.fan, FR, 'mdi:fan');
       return b ? `<span class="badges">${b}</span>` : '';
     };
 
@@ -375,8 +421,8 @@
           <div class="title">${esc(C.title || T.title)}</div>
           <div class="subtitle">${T.subtitle}</div>
         </div>
-        <div class="outside"${info(outId)}>
-          <div class="caps">${T.outside}</div>
+        <div class="outside"${info(refId)}>
+          <div class="caps">${wId ? T.outsideWeather : T.outside}</div>
           <div class="outval">${f1(G)} g/m³ <span>· ${tempText(gT)} · ${T.pct(rd(gH))}</span></div>
         </div>
       </div>`;
@@ -397,8 +443,26 @@
           <span class="gain s${r.st}">−${f1(r.v - G)} g/m³ ${T.possible}</span>
         </div>
         <div class="bar"><div class="fill s${r.st}" style="width:${(r.v / max * 100).toFixed(1)}%"></div><div class="mark" style="left:${gx}%"></div></div>
-        <div class="small">${T.inside} ${T.pct(rd(r.h))} · ${f1(r.v)} g/m³ · ${tempText(r.t)}</div>
+        <div class="small">${T.inside} ${T.pct(rd(r.h))} · ${f1(r.v)} g/m³ · ${tempText(r.t)}${r.heat ? ` · <span class="note">${T.heatOn}</span>` : ''}</div>
       </div>`).join('');
+
+    const closeSeen = {};
+    const closeRooms = rooms.filter((r) => {
+      if (!r.close.length || closeSeen[r.area]) return false;
+      closeSeen[r.area] = true;
+      return true;
+    });
+    const closePanel = closeRooms.length === 0 ? '' : `
+      <div class="panel closepanel">
+        <div class="ptitle">${T.closeTitle}</div>
+        ${closeRooms.map((r) => `
+        <div class="line"${info(openId[r.area])}>
+          <div class="lhead">
+            <span class="lname">${esc(areas[r.area] ? areas[r.area].name : r.name)} ${badges(r)}</span>
+            <span class="why">${r.close.join(', ')}</span>
+          </div>
+        </div>`).join('')}
+      </div>`;
 
     const ranking = count === 0 ? '' : `
       <div class="panel">
@@ -409,9 +473,10 @@
 
     const tile = (r) => `
       <div class="tile s${r.st}"${info(r.k)}>
-        <div class="thead"><div class="tname">${esc(r.name)}</div>${badges(r)}</div>
+        <div class="tname">${esc(r.name)}</div>
         <div class="tval">${rd(r.h)}<span>${T.pctSign}</span></div>
-        <div class="small">${f1(r.v)} g/m³ · ${tempText(r.t)}</div>
+        <div class="small">${f1(r.v)} g/m³ · ${tempText(r.t)}</div>${r.close.length ? `
+        <div class="why">${T.close}: ${r.close.join(', ')}</div>` : ''}${badges(r)}
       </div>`;
 
     const level = (f) => {
@@ -432,7 +497,7 @@
 
     const problems = [];
     if (rooms.length === 0) problems.push(T.eNoRooms);
-    if (!outId) problems.push(T.eNoOutside);
+    if (!refId) problems.push(T.eNoOutside);
     else if (isNaN(gT.c)) problems.push(T.eNoOutsideTemp);
     const noArea = rooms.filter((r) => !r.area).map((r) => esc(r.name));
     if (noArea.length) problems.push(T.eNoArea + ': ' + noArea.join(', ') + '.');
@@ -457,7 +522,7 @@
       <div class="wrap">
         ${head}
         <div class="cols">
-          <div class="left">${hero}${ranking}</div>
+          <div class="left">${hero}${closePanel}${ranking}</div>
           <div class="right">${house}</div>
         </div>
       </div>`;
@@ -479,6 +544,9 @@
       --lc-blue-bg: color-mix(in srgb, var(--lc-c-blue) 12%, var(--lc-bg));
       --lc-blue-bd: color-mix(in srgb, var(--lc-c-blue) 55%, var(--lc-bg));
       --lc-orange: color-mix(in srgb, var(--lc-c-orange) 55%, var(--lc-text));
+      --lc-c-red: #e5534b;
+      --lc-red: color-mix(in srgb, var(--lc-c-red) 70%, var(--lc-text));
+      --lc-red-bd: color-mix(in srgb, var(--lc-c-red) 60%, var(--lc-bg));
       --lc-s0-bg: var(--lc-panel); --lc-s0-bd: var(--lc-line); --lc-s0-fg: var(--lc-muted);
       --lc-s1-bg: color-mix(in srgb, var(--lc-c-grey) 14%, var(--lc-bg)); --lc-s1-bd: var(--lc-c-grey); --lc-s1-fg: color-mix(in srgb, var(--lc-c-grey) 35%, var(--lc-text));
       --lc-s2-bg: color-mix(in srgb, var(--lc-c-yellow) 16%, var(--lc-bg)); --lc-s2-bd: var(--lc-c-yellow); --lc-s2-fg: color-mix(in srgb, var(--lc-c-yellow) 55%, var(--lc-text));
@@ -526,8 +594,7 @@
     .floor { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--lc-line); }
     .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
     .tile { cursor: pointer; border-radius: 14px; padding: 14px; border: 1px solid; }
-    .thead { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
-    .tname { flex: 1 1 auto; min-width: 4em; max-width: 100%; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tname { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tval { font-size: 28px; font-weight: 700; line-height: 1.2; }
     .tval span { font-size: 13px; font-weight: 500; }
     .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); }
@@ -535,6 +602,13 @@
     .badges { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex: none; vertical-align: middle; }
     .win { display: inline-flex; align-items: center; gap: 4px; flex: none; vertical-align: middle; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--lc-blue); }
     .win.long { color: var(--lc-orange); }
+    .win.close { color: var(--lc-red); }
+    .why { font-size: 12px; font-weight: 600; color: var(--lc-red); }
+    .note { font-size: 12px; font-weight: 600; color: var(--lc-soft); }
+    .tile .why { margin-top: 4px; }
+    .win.heat { color: var(--lc-orange); }
+    .tile .badges { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; }
+    .closepanel { border-color: var(--lc-red-bd); }
     .win ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
     .s0 { --bg: var(--lc-s0-bg); --bd: var(--lc-s0-bd); --fg: var(--lc-s0-fg); }
     .s1 { --bg: var(--lc-s1-bg); --bd: var(--lc-s1-bd); --fg: var(--lc-s1-fg); }
@@ -634,6 +708,7 @@
           { name: 'labels_bathroom', selector: label },
           { name: 'labels_wall', selector: label },
           { name: 'labels_outdoor', selector: label },
+          { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
           { name: 'labels_opening', selector: label },
           { name: 'labels_fan', selector: label }
         ] },

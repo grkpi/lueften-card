@@ -45,6 +45,9 @@
       h.states[k] = { state: 'on', last_changed: new Date(now - f[1] * 60000).toISOString(), attributes: {} };
       h.entities[k] = { area_id: f[0], labels: ['luefter'] };
     });
+    // Kind 2: Fenster offen, Thermostat heizt (Heizkoerpersymbol)
+    h.states['climate.kind_2'] = { state: 'heat', attributes: { hvac_action: 'heating' } };
+    h.entities['climate.kind_2'] = { area_id: 'kind_2', labels: [] };
     h.areas.garten = { name: 'Garten' };
     h.devices.aussen = { area_id: 'garten', labels: ['aussenklima'], name: 'Außen' };
     h.states['sensor.aussen_h'] = { state: '99', attributes: { device_class: 'humidity' } };
