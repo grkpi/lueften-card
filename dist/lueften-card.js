@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.2.0';
+  const VERSION = '0.1.2';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
