@@ -1,8 +1,8 @@
-// Erfundene Beispieldaten fuer test.js und vorschau.html (keine echten Geraete).
+// Invented sample data for test.js and vorschau.html (no real devices).
 (function () {
-  function beispiel(lang, now) {
+  function sampleData(lang, now) {
     now = now || Date.now();
-    var vor = function (min) { return new Date(now - min * 60000).toISOString(); };
+    var minutesAgo = function (min) { return new Date(now - min * 60000).toISOString(); };
     return {
       locale: { language: lang },
       states: {
@@ -22,12 +22,12 @@
         'sensor.kueche_t': { state: '22', attributes: { device_class: 'temperature', unit_of_measurement: '°C' } },
         'sensor.out_h': { state: '98', attributes: { device_class: 'humidity' } },
         'sensor.out_t': { state: '6', attributes: { device_class: 'temperature', unit_of_measurement: '°C' } },
-        'binary_sensor.fenster_kinder': { state: 'on', last_changed: vor(4), attributes: { device_class: 'window' } },
-        'cover.dachfenster': { state: 'open', last_changed: vor(24), attributes: { device_class: 'window' } },
-        'binary_sensor.bewegung': { state: 'on', last_changed: vor(300), attributes: { device_class: 'motion' } },
-        'switch.luefter_bad': { state: 'on', last_changed: vor(35), attributes: {} },
-        'fan.badluefter_og': { state: 'on', last_changed: vor(7), attributes: {} },
-        'switch.steckdose_og': { state: 'on', last_changed: vor(100), attributes: {} },
+        'binary_sensor.fenster_kinder': { state: 'on', last_changed: minutesAgo(4), attributes: { device_class: 'window' } },
+        'cover.dachfenster': { state: 'open', last_changed: minutesAgo(24), attributes: { device_class: 'window' } },
+        'binary_sensor.bewegung': { state: 'on', last_changed: minutesAgo(300), attributes: { device_class: 'motion' } },
+        'switch.luefter_bad': { state: 'on', last_changed: minutesAgo(35), attributes: {} },
+        'fan.badluefter_og': { state: 'on', last_changed: minutesAgo(7), attributes: {} },
+        'switch.steckdose_og': { state: 'on', last_changed: minutesAgo(100), attributes: {} },
         'input_number.luften_mindestabstand': { state: '1.0', attributes: {} }
       },
       entities: {
@@ -80,6 +80,6 @@
       floors: { og: { name: 'Obergeschoss', level: 1 }, eg: { name: 'Erdgeschoss', level: 0 }, ug: { name: 'Keller', level: -1 } }
     };
   }
-  if (typeof module === 'object' && module.exports) module.exports = beispiel;
-  else window.beispiel = beispiel;
+  if (typeof module === 'object' && module.exports) module.exports = sampleData;
+  else window.sampleData = sampleData;
 })();

@@ -10,12 +10,13 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.3';
+  const VERSION = '0.2.0';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
   const DEFAULTS = {
     title: '',
+    compact: false,
     labels_room: ['raumklima', 'room_climate'],
     labels_basement: ['kellerklima', 'basement_climate'],
     labels_bathroom: ['badklima', 'bathroom_climate'],
@@ -37,10 +38,28 @@
     clearly_drier_above: 2,
     trend_threshold: 3,
     cool_below: 16,
-    warmer_outside_above: 3
+    warmer_outside_above: 3,
+    dew_point_margin: 3,
+    humid_hours: 3
   };
+  const MINUTE = 60000;
+  const DAY = 86400000;
   // Trend: humidity now compared with this many minutes ago.
   const TREND_MINUTES = 60;
+  // Time above the limit: hourly means for the last days, daily means before.
+  const HOURLY_MEANS_DAYS = 7;
+  const DAILY_MEANS_DAYS = 90;
+  // A smart plug with a dehumidifier counts as drying from this power.
+  const DRYING_WATT = 30;
+  // The card checks itself this often, without any state change.
+  const TICK = 30000;
+  const PAST_INTERVAL = 5 * MINUTE;
+  const MEANS_INTERVAL = 15 * MINUTE;
+  // First retry after a failed request (just below TICK), doubled each time.
+  const FIRST_RETRY = 25000;
+  const MAX_RETRY = 15 * MINUTE;
+  // Ask again if a request was never answered.
+  const REQUEST_TIMEOUT = MINUTE;
 
   const TEXT = {
     de: {
@@ -52,10 +71,17 @@
       close: 'Schließen',
       whyHumid: 'draußen feuchter',
       whyCool: 'kühlt aus',
+      outShort: 'draußen',
+      outShortWeather: 'draußen (Wetter)',
       rulesTitle: 'So entscheidet die Karte',
       warmText: (d) => ` Draußen ist es aber ${d} wärmer als drinnen: Lüften heizt die Räume auf, besser morgens oder abends.`,
       heatOn: 'Heizung läuft',
       dryOn: 'Luftentfeuchter läuft',
+      dewTitle: (td, gap, below) => (below ? `Wand unter dem Taupunkt der Raumluft (${td}): Tauwasser möglich` : `Taupunkt der Raumluft ${td}, die Wand ist nur ${gap} wärmer`),
+      since: (h, g) => `seit ${h < 24 ? h + ' h' : (Math.round(h / 24) === 1 ? '1 Tag' : Math.round(h / 24) + ' Tagen')} > ${g} %`,
+      sinceShort: (h) => (h < 24 ? h + ' h' : Math.round(h / 24) + ' T'),
+      ruleDew: (d) => ` Das Tropfen-Thermometer an einem Wandsensor zeigt, wie viel wärmer die Wand noch ist als der Taupunkt der Raumluft, sobald es weniger als ${d} K sind; rot heißt: Tauwasser möglich.`,
+      ruleSince: (h) => ` „seit … h“ zeigt, dass ein Raum schon mindestens ${h} Stunden über seiner Grenze liegt.`,
       trend: (d, m) => `${d > 0 ? '+' : '−'}${Math.abs(d)} Punkte in ${m} min`,
       ruleTrend: (t, m) => ` Der Pfeil neben der Feuchte zeigt, dass sie in den letzten ${m} Minuten um mindestens ${t} Punkte gestiegen oder gefallen ist.`,
       ok: 'Alles gut',
@@ -79,12 +105,13 @@
       wall: 'Wand',
       pct: (n) => `${n} %`,
       pctSign: ' %',
-      rule: (p) => `Lüften lohnt ab ${p.raum} % relativer Feuchte (Keller ${p.keller} %, Bäder ${p.bad} %, Wandsensoren ${p.wand} %), wenn der Raum mindestens ${p.m} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.dr} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.lr} Minuten wird es orange${p.auto ? ' (je nach Außentemperatur)' : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fr} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.cb > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.cb} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
+      rule: (p) => `Lüften lohnt ab ${p.room} % relativer Feuchte (Keller ${p.basement} %, Bäder ${p.bathroom} %, Wandsensoren ${p.wall} %), wenn der Raum mindestens ${p.minDifference} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.urgentAbove} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.airingMinutes} Minuten wird es orange${p.airingIsAutomatic ? ' (je nach Außentemperatur)' : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fanMinutes} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.coolBelow > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.coolBelow} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
       eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
       eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label, und keine Wetter-Entität liefert Feuchte und Temperatur.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
       eNoArea: 'Ohne Bereich',
-      eNoTemp: 'Ohne Temperatur'
+      eNoTemp: 'Ohne Temperatur',
+      eInternal: 'Die Karte konnte nicht aufgebaut werden. Die Ursache steht in der Browser-Konsole.'
     },
     en: {
       title: 'Lüften',
@@ -95,10 +122,17 @@
       close: 'Close',
       whyHumid: 'more humid outside',
       whyCool: 'cooling down',
+      outShort: 'outside',
+      outShortWeather: 'outside (weather)',
       rulesTitle: 'How the card decides',
       warmText: (d) => ` But it is ${d} warmer outside than inside: airing heats the rooms up, better in the morning or evening.`,
       heatOn: 'Heating is on',
       dryOn: 'Dehumidifier is running',
+      dewTitle: (td, gap, below) => (below ? `Wall below the dew point of the room air (${td}): condensation possible` : `Dew point of the room air ${td}, the wall is only ${gap} warmer`),
+      since: (h, g) => `${h < 24 ? h + ' h' : (Math.round(h / 24) === 1 ? '1 day' : Math.round(h / 24) + ' days')} > ${g}%`,
+      sinceShort: (h) => (h < 24 ? h + ' h' : Math.round(h / 24) + ' d'),
+      ruleDew: (d) => ` The drop thermometer on a wall sensor shows how much warmer the wall still is than the dew point of the room air, once it is less than ${d} K; red means: condensation possible.`,
+      ruleSince: (h) => ` “… h > …%” shows that a room has been above its limit for at least ${h} hours.`,
       trend: (d, m) => `${d > 0 ? '+' : '−'}${Math.abs(d)} points in ${m} min`,
       ruleTrend: (t, m) => ` The arrow next to the humidity shows that it has risen or fallen by at least ${t} points in the last ${m} minutes.`,
       ok: 'All good',
@@ -122,18 +156,20 @@
       wall: 'wall',
       pct: (n) => `${n}%`,
       pctSign: '%',
-      rule: (p) => `Airing out is worthwhile above ${p.raum}% relative humidity (basement ${p.keller}%, bathrooms ${p.bad}%, wall sensors ${p.wand}%) if the room holds at least ${p.m} g/m³ more moisture than the outside air. Urgent from ${p.dr} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.lr} minutes${p.auto ? ' (depending on the outdoor temperature)' : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fr} minutes. Red means: close the window, the air outside holds more moisture than inside${p.cb > 0 ? ` or the room has cooled below ${p.cb} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
+      rule: (p) => `Airing out is worthwhile above ${p.room}% relative humidity (basement ${p.basement}%, bathrooms ${p.bathroom}%, wall sensors ${p.wall}%) if the room holds at least ${p.minDifference} g/m³ more moisture than the outside air. Urgent from ${p.urgentAbove} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.airingMinutes} minutes${p.airingIsAutomatic ? ' (depending on the outdoor temperature)' : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fanMinutes} minutes. Red means: close the window, the air outside holds more moisture than inside${p.coolBelow > 0 ? ` or the room has cooled below ${p.coolBelow} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
       eNoRooms: 'No humidity sensor carries one of the climate labels.',
       eNoOutside: 'No humidity sensor carries the outdoor label, and no weather entity provides humidity and temperature.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
       eNoArea: 'Without area',
-      eNoTemp: 'Without temperature'
+      eNoTemp: 'Without temperature',
+      eInternal: 'The card could not be built. The browser console shows the cause.'
     }
   };
 
   const EDITOR_TEXT = {
     de: {
       title: 'Überschrift (leer = „Lüften“)',
+      compact: 'Kompakte Ansicht (nur das Haus)',
       sec_labels: 'Labels',
       sec_limits: 'Grenzen relative Feuchte',
       sec_rules: 'Regeln',
@@ -158,10 +194,13 @@
       clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)',
       trend_threshold: 'Trendpfeil ab Punkten pro Stunde (0 = aus)',
       cool_below: 'Raum kühlt aus unter (°C, 0 = aus)',
-      warmer_outside_above: 'Sommerhinweis, wenn draußen wärmer um (°C, 0 = aus)'
+      warmer_outside_above: 'Sommerhinweis, wenn draußen wärmer um (°C, 0 = aus)',
+      dew_point_margin: 'Wandsensor: Hinweis, wenn Wand weniger über dem Taupunkt als (K, 0 = aus)',
+      humid_hours: '„Seit … h über der Grenze“ ab Stunden (0 = aus)'
     },
     en: {
       title: 'Title (empty = “Lüften”)',
+      compact: 'Compact view (house only)',
       sec_labels: 'Labels',
       sec_limits: 'Relative humidity limits',
       sec_rules: 'Rules',
@@ -186,436 +225,708 @@
       clearly_drier_above: '“Clearly drier” from difference (g/m³)',
       trend_threshold: 'Trend arrow from points per hour (0 = off)',
       cool_below: 'Room cooling down below (°C, 0 = off)',
-      warmer_outside_above: 'Summer note when warmer outside by (°C, 0 = off)'
+      warmer_outside_above: 'Summer note when warmer outside by (°C, 0 = off)',
+      dew_point_margin: 'Wall sensor: note when the wall is less above the dew point than (K, 0 = off)',
+      humid_hours: '“… h above the limit” from hours (0 = off)'
     }
   };
 
   const LABEL_KEYS = ['labels_room', 'labels_basement', 'labels_bathroom', 'labels_wall', 'labels_outdoor', 'labels_opening', 'labels_fan', 'labels_dehumidifier'];
   const OPENING_CLASSES = ['window', 'door', 'opening', 'garage_door', 'garage', 'gate'];
+  const OUTPUT_DOMAINS = ['fan', 'humidifier', 'switch', 'light'];
 
-  const low = (s) => String(s == null ? '' : s).toLowerCase();
-  const num = (x, d) => (x === '' || x === null || x === undefined || isNaN(parseFloat(x)) ? d : parseFloat(x));
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const langOf = (hass) => String((hass && hass.locale && hass.locale.language) || (hass && hass.language) || 'en');
-  const pick = (table, lang) => table[low(lang).split('-')[0]] || table.en;
+  // Room levels, also used as CSS classes s0 to s3.
+  const LEVEL_OK = 0;
+  const LEVEL_WATCH = 1;
+  const LEVEL_AIR = 2;
+  const LEVEL_URGENT = 3;
 
-  /** Label list from config: array or comma separated string, lower case. */
-  const labelList = (x) => {
-    const a = Array.isArray(x) ? x : String(x == null ? '' : x).split(',');
-    return a.map((s) => low(String(s).trim())).filter(Boolean);
+  const lower = (text) => String(text == null ? '' : text).toLowerCase();
+  const toNumber = (value, fallback) => { const n = parseFloat(value); return isNaN(n) ? fallback : n; };
+  const escapeHtml = (text) => String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const domainOf = (id) => id.slice(0, id.indexOf('.'));
+  const isFahrenheit = (unit) => /F/i.test(unit || '');
+  const toCelsius = (value, unit) => (isFahrenheit(unit) ? (value - 32) * 5 / 9 : value);
+  const pickTexts = (table, language) => table[lower(language).split('-')[0]] || table.en;
+
+  /** Language of the user as a tag that Intl accepts; an invalid one would throw. */
+  const languageOf = (hass) => {
+    const wanted = String((hass && hass.locale && hass.locale.language) || (hass && hass.language) || 'en').replace(/_/g, '-');
+    try { return Intl.getCanonicalLocales(wanted)[0] || 'en'; } catch (err) { return 'en'; }
   };
 
-  /** Absolute humidity in g/m³ (Magnus formula). */
-  const absolute = (t, h) => 216.7 * (h / 100 * 6.112 * Math.exp(17.62 * t / (243.12 + t))) / (273.15 + t);
+  /** Number format and sort order per language; creating them is slow, so keep them. */
+  const intlCache = new Map();
+  const intlFor = (language) => {
+    let entry = intlCache.get(language);
+    if (!entry) {
+      entry = {
+        oneDecimal: new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+        collator: new Intl.Collator(language)
+      };
+      intlCache.set(language, entry);
+    }
+    return entry;
+  };
+
+  /** Label list from config: array or comma separated string, lower case. */
+  const labelList = (value) => {
+    const list = Array.isArray(value) ? value : String(value == null ? '' : value).split(',');
+    return list.map((label) => lower(label).trim()).filter(Boolean);
+  };
+
+  /** Absolute humidity in g/m³ (Magnus formula), temperature in °C. */
+  const absoluteHumidity = (celsius, humidity) => 216.7 * (humidity / 100 * 6.112 * Math.exp(17.62 * celsius / (243.12 + celsius))) / (273.15 + celsius);
+
+  /** Dew point in °C (same constants as absoluteHumidity). */
+  const dewPoint = (celsius, humidity) => {
+    const gamma = Math.log(humidity / 100) + 17.62 * celsius / (243.12 + celsius);
+    return 243.12 * gamma / (17.62 - gamma);
+  };
+
+  /** Airing time by outdoor temperature: the colder, the faster the air is exchanged. */
+  const autoAiringMinutes = (celsius) => (isNaN(celsius) ? 10 : celsius < 4 ? 5 : celsius < 8 ? 10 : celsius < 12 ? 15 : celsius < 16 ? 20 : 25);
 
   /**
-   * Builds the card content as HTML. Pure function of hass, config and time,
-   * so it can be tested outside the browser.
-   * labelNames: optional map label_id -> name (lower case), to match
-   * configured labels by name as well as by id.
-   * past: optional map entity_id -> humidity TREND_MINUTES ago, for the
-   * trend arrow.
+   * Full hours a sensor has been above the limit without a break, from its
+   * mean values; null if it is not above or shorter than minHours.
    */
-  function buildHtml(hass, config, now, labelNames, past) {
-    const H = hass || {};
-    const S = H.states || {};
-    const reg = H.entities || {};
-    const dev = H.devices || {};
-    const areas = H.areas || {};
-    const floors = H.floors || {};
+  function hoursAboveLimit(means, humidity, limit, minHours, now) {
+    if (!(minHours > 0) || !means || !(humidity > limit)) return null;
+    let lastBelow = -Infinity;
+    means.forEach((mean) => { if (!(mean.value > limit) && mean.start > lastBelow) lastBelow = mean.start; });
+    let since = Infinity;
+    means.forEach((mean) => { if (mean.start > lastBelow && mean.start < since) since = mean.start; });
+    if (since === Infinity) return null;
+    const hours = Math.floor((now - since) / 3600000);
+    return hours >= minHours ? hours : null;
+  }
+
+  /** Config values as numbers and label lists, with defaults filled in. */
+  function readSettings(config, states) {
+    const merged = Object.assign({}, DEFAULTS, config || {});
+    const number = (key) => toNumber(merged[key], DEFAULTS[key]);
+    const helper = merged.min_difference_entity ? states[merged.min_difference_entity] : null;
+    return {
+      title: merged.title,
+      compact: merged.compact,
+      weatherEntity: merged.weather_entity,
+      helperEntity: merged.min_difference_entity,
+      labels: {
+        room: labelList(merged.labels_room),
+        basement: labelList(merged.labels_basement),
+        bathroom: labelList(merged.labels_bathroom),
+        wall: labelList(merged.labels_wall),
+        outdoor: labelList(merged.labels_outdoor),
+        opening: labelList(merged.labels_opening),
+        fan: labelList(merged.labels_fan),
+        dehumidifier: labelList(merged.labels_dehumidifier)
+      },
+      limits: {
+        room: number('limit_room'),
+        basement: number('limit_basement'),
+        bathroom: number('limit_bathroom'),
+        wall: number('limit_wall')
+      },
+      urgentAbove: number('urgent_above'),
+      minDifference: toNumber(helper ? helper.state : null, number('min_difference')),
+      airingMinutes: toNumber(merged.airing_enough_minutes, null),
+      fanMinutes: number('fan_enough_minutes'),
+      clearlyDrierAbove: number('clearly_drier_above'),
+      trendThreshold: number('trend_threshold'),
+      coolBelow: number('cool_below'),
+      warmerOutsideAbove: number('warmer_outside_above'),
+      dewPointMargin: number('dew_point_margin'),
+      humidHours: number('humid_hours')
+    };
+  }
+
+  /** Lookups in the registries of Home Assistant: device, area and labels of an entity. */
+  function createRegistry(hass, labelNames) {
+    const entities = hass.entities || {};
+    const devices = hass.devices || {};
     const names = labelNames || {};
-    const C = Object.assign({}, DEFAULTS, config || {});
-    const lang = langOf(H);
-    const T = pick(TEXT, lang);
-    now = now || Date.now();
+    const cache = new Map();
 
-    let nf1 = null;
-    try { nf1 = new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }); } catch (e) { nf1 = null; }
-    const f1 = (x) => (isNaN(x) ? '–' : (nf1 ? nf1.format(x) : x.toFixed(1)));
-    const rd = (x) => (isNaN(x) ? '–' : Math.round(x));
-    const info = (id) => (id ? ` data-entity="${esc(id)}"` : '');
-
-    const device = (id) => {
-      const e = reg[id];
-      return (e && e.device_id && dev[e.device_id]) ? dev[e.device_id] : null;
-    };
-    const areaOf = (id) => {
-      const e = reg[id];
-      if (!e) return null;
-      if (e.area_id) return e.area_id;
-      const d = device(id);
-      return (d && d.area_id) ? d.area_id : null;
-    };
     // Each label counts with its id and, if known, its current name.
-    const expand = (ids) => {
-      const out = [];
-      ids.forEach((l) => { const k = low(l); out.push(k); if (names[k]) out.push(names[k]); });
-      return out;
+    const expandLabels = (ids) => {
+      const labels = [];
+      (ids || []).forEach((id) => {
+        const key = lower(id);
+        labels.push(key);
+        if (hasOwn(names, key) && names[key]) labels.push(names[key]);
+      });
+      return labels;
     };
-    const ownLabels = (id) => expand((reg[id] && reg[id].labels) || []);
-    const deviceLabels = (id) => { const d = device(id); return expand((d && d.labels) || []); };
-    const labelsOf = (id) => ownLabels(id).concat(deviceLabels(id));
-    const has = (id, list) => labelsOf(id).some((l) => list.includes(l));
-    const isClass = (id, c) => id.startsWith('sensor.') && S[id].attributes && S[id].attributes.device_class === c;
 
-    const gRoom = num(C.limit_room, DEFAULTS.limit_room);
-    const gBasement = num(C.limit_basement, DEFAULTS.limit_basement);
-    const gBath = num(C.limit_bathroom, DEFAULTS.limit_bathroom);
-    const gWall = num(C.limit_wall, DEFAULTS.limit_wall);
-    const types = [
-      { l: labelList(C.labels_wall), g: gWall, wall: true },
-      { l: labelList(C.labels_bathroom), g: gBath },
-      { l: labelList(C.labels_basement), g: gBasement },
-      { l: labelList(C.labels_room), g: gRoom }
-    ];
-    const LA = labelList(C.labels_outdoor);
-    const LL = labelList(C.labels_opening);
-    const DR = num(C.urgent_above, DEFAULTS.urgent_above);
-    const LF = labelList(C.labels_fan);
-    const FR = num(C.fan_enough_minutes, DEFAULTS.fan_enough_minutes);
-    const LD = labelList(C.labels_dehumidifier);
-    const helper = C.min_difference_entity ? S[C.min_difference_entity] : null;
-    const M = num(helper ? helper.state : null, num(C.min_difference, DEFAULTS.min_difference));
-    const CLEAR = num(C.clearly_drier_above, DEFAULTS.clearly_drier_above);
-    const TH = num(C.trend_threshold, DEFAULTS.trend_threshold);
-    const CB = num(C.cool_below, DEFAULTS.cool_below);
-    const WA = num(C.warmer_outside_above, DEFAULTS.warmer_outside_above);
-    const P = past || {};
-
-    const tempByDevice = {};
-    const temps = [];
-    Object.keys(S).forEach((k) => {
-      if (!isClass(k, 'temperature') || isNaN(parseFloat(S[k].state))) return;
-      temps.push(k);
-      const d = reg[k] ? reg[k].device_id : null;
-      if (d && !tempByDevice[d]) tempByDevice[d] = k;
-    });
-    const tempOf = (id) => {
-      const e = reg[id];
-      let k = (e && e.device_id) ? tempByDevice[e.device_id] : null;
-      if (!k) {
-        const a = areaOf(id);
-        const own = labelsOf(id);
-        k = a ? temps.find((x) => areaOf(x) === a && labelsOf(x).some((l) => own.includes(l))) : null;
+    const lookUp = (id) => {
+      let entry = cache.get(id);
+      if (!entry) {
+        const entity = entities[id] || null;
+        const deviceId = (entity && entity.device_id) || null;
+        const device = (deviceId && devices[deviceId]) || null;
+        entry = {
+          deviceId: deviceId,
+          device: device,
+          area: (entity && (entity.area_id || (device && device.area_id))) || null,
+          isConfig: !!(entity && entity.entity_category),
+          ownLabels: expandLabels(entity && entity.labels),
+          deviceLabels: expandLabels(device && device.labels)
+        };
+        cache.set(id, entry);
       }
-      if (!k) return { c: NaN, value: NaN, unit: '' };
-      const value = parseFloat(S[k].state);
-      const unit = (S[k].attributes && S[k].attributes.unit_of_measurement) || '°C';
-      const c = /F/i.test(unit) ? (value - 32) * 5 / 9 : value;
-      return { c: c, value: value, unit: unit };
+      return entry;
     };
-    const tempText = (t) => (isNaN(t.value) ? '–' : rd(t.value) + ' ' + esc(t.unit));
 
-    const outId = LA.length ? Object.keys(S).find((k) => isClass(k, 'humidity') && has(k, LA) && !isNaN(parseFloat(S[k].state))) : null;
-    // Without an outdoor sensor: a weather entity (the configured one, otherwise
-    // the first that provides humidity and temperature).
-    const weatherOk = (k) => !!(k && k.startsWith('weather.') && S[k] && S[k].attributes &&
-      !isNaN(parseFloat(S[k].attributes.humidity)) && !isNaN(parseFloat(S[k].attributes.temperature)));
-    const wId = outId ? null : (C.weather_entity ? (weatherOk(C.weather_entity) ? C.weather_entity : null) : (Object.keys(S).sort().find(weatherOk) || null));
-    const refId = outId || wId;
-    let gH = NaN;
-    let gT = { c: NaN, value: NaN, unit: '' };
-    if (outId) {
-      gH = parseFloat(S[outId].state);
-      gT = tempOf(outId);
-    } else if (wId) {
-      const wa = S[wId].attributes;
-      const value = parseFloat(wa.temperature);
-      const unit = wa.temperature_unit || '°C';
-      gH = parseFloat(wa.humidity);
-      gT = { c: /F/i.test(unit) ? (value - 32) * 5 / 9 : value, value: value, unit: unit };
+    // Number of switchable outputs per device, only counted when needed.
+    let outputCounts = null;
+    const outputCount = (deviceId) => {
+      if (!outputCounts) {
+        outputCounts = new Map();
+        Object.keys(entities).forEach((id) => {
+          const entity = entities[id];
+          if (!entity || !entity.device_id || entity.entity_category || !OUTPUT_DOMAINS.includes(domainOf(id))) return;
+          outputCounts.set(entity.device_id, (outputCounts.get(entity.device_id) || 0) + 1);
+        });
+      }
+      return outputCounts.get(deviceId) || 0;
+    };
+
+    const hasOwnLabel = (id, labels) => lookUp(id).ownLabels.some((label) => labels.includes(label));
+    const hasDeviceLabel = (id, labels) => lookUp(id).deviceLabels.some((label) => labels.includes(label));
+    return {
+      lookUp: lookUp,
+      areaOf: (id) => lookUp(id).area,
+      deviceIdOf: (id) => lookUp(id).deviceId,
+      outputCount: outputCount,
+      hasOwnLabel: hasOwnLabel,
+      hasDeviceLabel: hasDeviceLabel,
+      hasLabel: (id, labels) => hasOwnLabel(id, labels) || hasDeviceLabel(id, labels),
+      allLabels: (id) => lookUp(id).ownLabels.concat(lookUp(id).deviceLabels)
+    };
+  }
+
+  /** Sorts the entities the card can use by kind, in one pass over all states. */
+  function groupEntities(states) {
+    const groups = { humidity: [], temperature: [], power: [], openings: [], thermostats: [], outputs: [], weather: [] };
+    Object.keys(states).forEach((id) => {
+      const domain = domainOf(id);
+      if (domain === 'sensor') {
+        const deviceClass = (states[id].attributes || {}).device_class;
+        if (deviceClass === 'humidity' || deviceClass === 'temperature' || deviceClass === 'power') groups[deviceClass].push(id);
+      } else if (domain === 'binary_sensor' || domain === 'cover') groups.openings.push(id);
+      else if (domain === 'climate') groups.thermostats.push(id);
+      else if (domain === 'weather') groups.weather.push(id);
+      else if (OUTPUT_DOMAINS.includes(domain)) groups.outputs.push(id);
+    });
+    return groups;
+  }
+
+  /**
+   * Evaluates the states: everything the card shows, still without HTML.
+   * Pure function of its arguments; see buildHtml for them.
+   * watched lists the entities the result depends on, so the card can ignore
+   * the state changes of all others.
+   */
+  function buildModel(hass, config, now, labelNames, past, means) {
+    const states = hass.states || {};
+    const areas = hass.areas || {};
+    const floors = hass.floors || {};
+    const settings = readSettings(config, states);
+    const registry = createRegistry(hass, labelNames);
+    const language = languageOf(hass);
+    const texts = pickTexts(TEXT, language);
+    const groups = groupEntities(states);
+    const watched = new Set();
+    if (settings.helperEntity) watched.add(settings.helperEntity);
+
+    const attributesOf = (id) => states[id].attributes || {};
+    const stateNumber = (id) => parseFloat(states[id].state);
+    const changedAt = (id) => Date.parse(states[id].last_changed) || now;
+    const minutesSince = (map, area) => (map.has(area) ? Math.max(0, Math.floor((now - map.get(area)) / 60000)) : null);
+
+    // --- Temperatures: same device first, else same area with a common label ---
+    const noTemperature = { celsius: NaN, value: NaN, unit: '' };
+    const temperatureByDevice = new Map();
+    const usableTemperatures = groups.temperature.filter((id) => !isNaN(stateNumber(id)));
+    usableTemperatures.forEach((id) => {
+      const deviceId = registry.deviceIdOf(id);
+      if (deviceId && !temperatureByDevice.has(deviceId)) temperatureByDevice.set(deviceId, id);
+    });
+    const temperatureOf = (humidityId) => {
+      let id = temperatureByDevice.get(registry.deviceIdOf(humidityId));
+      if (!id) {
+        const area = registry.areaOf(humidityId);
+        const labels = registry.allLabels(humidityId);
+        id = area ? usableTemperatures.find((other) => registry.areaOf(other) === area && registry.hasLabel(other, labels)) : null;
+      }
+      if (!id) return noTemperature;
+      const value = stateNumber(id);
+      const unit = attributesOf(id).unit_of_measurement || '°C';
+      return { celsius: toCelsius(value, unit), value: value, unit: unit };
+    };
+
+    // --- Outdoor reference: labelled sensor, else a weather entity (the
+    // configured one, otherwise the first with humidity and temperature) ---
+    const outdoorIds = groups.humidity.filter((id) => registry.hasLabel(id, settings.labels.outdoor));
+    const outdoorId = outdoorIds.find((id) => !isNaN(stateNumber(id))) || null;
+    const hasWeatherValues = (id) => !!(id && id.startsWith('weather.') && states[id] &&
+      !isNaN(parseFloat(attributesOf(id).humidity)) && !isNaN(parseFloat(attributesOf(id).temperature)));
+    let weatherId = null;
+    if (!outdoorId) {
+      if (settings.weatherEntity) weatherId = hasWeatherValues(settings.weatherEntity) ? settings.weatherEntity : null;
+      else weatherId = groups.weather.slice().sort().find(hasWeatherValues) || null;
+      groups.weather.forEach((id) => watched.add(id));
     }
-    const G = absolute(gT.c, gH);
-
-    // Airing time: fixed in the config, otherwise by outdoor temperature
-    // (the colder, the faster the air is exchanged).
-    const autoMinutes = (t) => (isNaN(t) ? 10 : t < 4 ? 5 : t < 8 ? 10 : t < 12 ? 15 : t < 16 ? 20 : 25);
-    const LR_AUTO = isNaN(num(C.airing_enough_minutes, NaN));
-    const LR = LR_AUTO ? autoMinutes(gT.c) : num(C.airing_enough_minutes, 10);
-
-    const isOpen = (k) => {
-      if (k.startsWith('binary_sensor.')) return S[k].state === 'on';
-      if (k.startsWith('cover.')) return ['open', 'opening', 'closing'].includes(S[k].state);
-      return false;
-    };
-    const airs = (k) => {
-      if (ownLabels(k).some((l) => LL.includes(l))) return true;
-      if (!deviceLabels(k).some((l) => LL.includes(l))) return false;
-      return OPENING_CLASSES.includes(S[k].attributes && S[k].attributes.device_class);
-    };
-    const openSince = {};
-    const openId = {};
-    if (LL.length) {
-      Object.keys(S).filter((k) => isOpen(k) && airs(k)).forEach((k) => {
-        const a = areaOf(k);
-        const since = Date.parse(S[k].last_changed) || now;
-        if (a && !(openSince[a] <= since)) { openSince[a] = since; openId[a] = k; }
-      });
+    const outdoor = { id: outdoorId || weatherId, isWeather: !!weatherId, humidity: NaN, temperature: noTemperature };
+    if (outdoorId) {
+      outdoor.humidity = stateNumber(outdoorId);
+      outdoor.temperature = temperatureOf(outdoorId);
+    } else if (weatherId) {
+      const attributes = attributesOf(weatherId);
+      const value = parseFloat(attributes.temperature);
+      const unit = attributes.temperature_unit || '°C';
+      outdoor.humidity = parseFloat(attributes.humidity);
+      outdoor.temperature = { celsius: toCelsius(value, unit), value: value, unit: unit };
     }
+    outdoor.absolute = absoluteHumidity(outdoor.temperature.celsius, outdoor.humidity);
 
-    // Heating in the area: a thermostat (climate.*) that is heating right now;
-    // without hvac_action, one in mode heat.
-    const heating = {};
-    Object.keys(S).forEach((k) => {
-      if (!k.startsWith('climate.')) return;
-      const at = S[k].attributes || {};
-      const on = at.hvac_action ? ['heating', 'preheating'].includes(at.hvac_action) : S[k].state === 'heat';
-      const a = areaOf(k);
-      if (on && a) heating[a] = true;
+    const airingIsAutomatic = settings.airingMinutes === null;
+    const airingMinutes = airingIsAutomatic ? autoAiringMinutes(outdoor.temperature.celsius) : settings.airingMinutes;
+
+    // --- Open windows and doors to the outside, longest per area ---
+    const leadsOutside = (id) => registry.hasOwnLabel(id, settings.labels.opening) ||
+      (registry.hasDeviceLabel(id, settings.labels.opening) && OPENING_CLASSES.includes(attributesOf(id).device_class));
+    const isOpen = (id) => (id.startsWith('cover.') ? ['open', 'opening', 'closing'].includes(states[id].state) : states[id].state === 'on');
+    const openSince = new Map();
+    const openEntity = new Map();
+    groups.openings.filter(leadsOutside).forEach((id) => {
+      watched.add(id);
+      const area = registry.areaOf(id);
+      const since = changedAt(id);
+      if (!area || !isOpen(id) || (openSince.has(area) && openSince.get(area) <= since)) return;
+      openSince.set(area, since);
+      openEntity.set(area, id);
     });
 
-    // Electric fans and dehumidifiers: fan.* / humidifier.*, or switch.* or
-    // light.* (relays and smart plugs often show up as light) that is on.
-    // Label on the entity counts always. Label only on the device counts for
-    // fan.* / humidifier.*, and for switch.*/light.* if the device has exactly
-    // one such output (config entities like a child lock do not count).
-    const OUT_DOMAINS = ['fan', 'humidifier', 'switch', 'light'];
-    const domainOf = (k) => k.split('.')[0];
-    const outputs = {};
-    Object.keys(reg).forEach((k) => {
-      const e = reg[k];
-      if (!e || !e.device_id || e.entity_category || !OUT_DOMAINS.includes(domainOf(k))) return;
-      outputs[e.device_id] = (outputs[e.device_id] || 0) + 1;
+    // --- Heating: a thermostat that is heating right now; without
+    // hvac_action, one in mode heat ---
+    const heatingAreas = new Set();
+    groups.thermostats.forEach((id) => {
+      const area = registry.areaOf(id);
+      if (!area) return;
+      watched.add(id);
+      const action = attributesOf(id).hvac_action;
+      if (action ? ['heating', 'preheating'].includes(action) : states[id].state === 'heat') heatingAreas.add(area);
     });
-    const switchedOn = (k, L, native) => {
-      const d = domainOf(k);
-      if (![native, 'switch', 'light'].includes(d) || S[k].state !== 'on') return false;
-      if (reg[k] && reg[k].entity_category) return false;
-      if (ownLabels(k).some((l) => L.includes(l))) return true;
-      if (!deviceLabels(k).some((l) => L.includes(l))) return false;
-      if (d === native) return true;
-      const e = reg[k];
-      return !!(e && e.device_id && outputs[e.device_id] === 1);
+
+    // --- Fans and dehumidifiers: fan.* / humidifier.*, or switch.* / light.*
+    // (relays and smart plugs often show up as light). A label on the entity
+    // always counts. A label only on the device counts for the native domain,
+    // and for switch.* / light.* if the device has exactly one such output
+    // (config entities like a child lock do not count). ---
+    const isLabelledOutput = (id, labels, nativeDomain) => {
+      const domain = domainOf(id);
+      if ((domain !== nativeDomain && domain !== 'switch' && domain !== 'light') || registry.lookUp(id).isConfig) return false;
+      if (registry.hasOwnLabel(id, labels)) return true;
+      if (!registry.hasDeviceLabel(id, labels)) return false;
+      return domain === nativeDomain || registry.outputCount(registry.deviceIdOf(id)) === 1;
     };
-    const fanSince = {};
-    if (LF.length) {
-      Object.keys(S).filter((k) => switchedOn(k, LF, 'fan')).forEach((k) => {
-        const a = areaOf(k);
-        const since = Date.parse(S[k].last_changed) || now;
-        if (a) fanSince[a] = Math.min(fanSince[a] || since, since);
+    const fanSince = new Map();
+    groups.outputs.filter((id) => isLabelledOutput(id, settings.labels.fan, 'fan')).forEach((id) => {
+      watched.add(id);
+      const area = registry.areaOf(id);
+      if (!area || states[id].state !== 'on') return;
+      const since = changedAt(id);
+      fanSince.set(area, fanSince.has(area) ? Math.min(fanSince.get(area), since) : since);
+    });
+
+    // A dehumidifier has to be drying, not just on. humidifier.* reports that
+    // as action; a smart plug with a power sensor in the same device counts
+    // from DRYING_WATT, without a power sensor "on" counts.
+    const dryingAreas = new Set();
+    const dehumidifiers = groups.outputs.filter((id) => isLabelledOutput(id, settings.labels.dehumidifier, 'humidifier'));
+    const powerByDevice = new Map();
+    if (dehumidifiers.length) {
+      const deviceIds = new Set(dehumidifiers.map(registry.deviceIdOf).filter(Boolean));
+      groups.power.forEach((id) => {
+        const deviceId = registry.deviceIdOf(id);
+        if (!deviceIds.has(deviceId)) return;
+        watched.add(id);
+        let watt = stateNumber(id);
+        if (isNaN(watt)) return;
+        if (/^kW$/i.test(attributesOf(id).unit_of_measurement || '')) watt *= 1000;
+        powerByDevice.set(deviceId, Math.max(powerByDevice.get(deviceId) || 0, watt));
       });
     }
-
-    // Dehumidifiers: on is not enough, it has to be drying. humidifier.*
-    // reports that as action; a smart plug with a power sensor in the same
-    // device counts from DRYING_WATT, without a power sensor "on" counts.
-    const DRYING_WATT = 30;
-    const powerByDevice = {};
-    Object.keys(S).forEach((k) => {
-      if (!isClass(k, 'power')) return;
-      const d = reg[k] ? reg[k].device_id : null;
-      let w = parseFloat(S[k].state);
-      if (!d || isNaN(w)) return;
-      if (/^kW$/i.test((S[k].attributes && S[k].attributes.unit_of_measurement) || '')) w *= 1000;
-      powerByDevice[d] = Math.max(powerByDevice[d] || 0, w);
+    dehumidifiers.forEach((id) => {
+      watched.add(id);
+      const area = registry.areaOf(id);
+      if (!area || states[id].state !== 'on') return;
+      if (domainOf(id) === 'humidifier') {
+        const action = attributesOf(id).action;
+        if (action && action !== 'drying') return;
+      } else if (powerByDevice.get(registry.deviceIdOf(id)) < DRYING_WATT) return;
+      dryingAreas.add(area);
     });
-    const drying = {};
-    if (LD.length) {
-      Object.keys(S).filter((k) => switchedOn(k, LD, 'humidifier')).forEach((k) => {
-        const at = S[k].attributes || {};
-        if (domainOf(k) === 'humidifier' && at.action && at.action !== 'drying') return;
-        const d = reg[k] ? reg[k].device_id : null;
-        if (domainOf(k) !== 'humidifier' && d && powerByDevice[d] !== undefined && powerByDevice[d] < DRYING_WATT) return;
-        const a = areaOf(k);
-        if (a) drying[a] = true;
-      });
+
+    // --- Rooms: every humidity sensor with a climate label ---
+    const roomTypes = [
+      { labels: settings.labels.wall, limit: settings.limits.wall, isWall: true },
+      { labels: settings.labels.bathroom, limit: settings.limits.bathroom, isWall: false },
+      { labels: settings.labels.basement, limit: settings.limits.basement, isWall: false },
+      { labels: settings.labels.room, limit: settings.limits.room, isWall: false }
+    ];
+    const sensors = [];
+    groups.humidity.forEach((id) => {
+      const type = roomTypes.find((candidate) => registry.hasLabel(id, candidate.labels));
+      if (type) sensors.push({ id: id, type: type, area: registry.areaOf(id), humidity: stateNumber(id), temperature: temperatureOf(id) });
+    });
+    const sensorsPerArea = new Map();
+    sensors.forEach((sensor) => sensorsPerArea.set(sensor.area, (sensorsPerArea.get(sensor.area) || 0) + 1));
+
+    // A temperature sensor matters if it shares a device or area with a
+    // humidity sensor in use, even while it has no value.
+    const usedHumidity = outdoorIds.concat(sensors.map((sensor) => sensor.id));
+    const usedDevices = new Set(usedHumidity.map(registry.deviceIdOf).filter(Boolean));
+    const usedAreas = new Set(usedHumidity.map(registry.areaOf).filter(Boolean));
+    usedHumidity.forEach((id) => watched.add(id));
+    groups.temperature.forEach((id) => {
+      if (usedDevices.has(registry.deviceIdOf(id)) || usedAreas.has(registry.areaOf(id))) watched.add(id);
+    });
+
+    // Dew point of the room air per area, from the sensors that are not on
+    // the wall (the highest one counts). A wall sensor compares its own
+    // temperature with it.
+    const airDewPoint = new Map();
+    sensors.forEach((sensor) => {
+      if (sensor.type.isWall || !sensor.area) return;
+      const point = dewPoint(sensor.temperature.celsius, sensor.humidity);
+      if (!isNaN(point) && !(airDewPoint.get(sensor.area) >= point)) airDewPoint.set(sensor.area, point);
+    });
+    const wallDewPoint = (sensor) => {
+      const celsius = sensor.temperature.celsius;
+      if (!sensor.type.isWall || !(settings.dewPointMargin > 0) || isNaN(celsius) || isNaN(sensor.humidity)) return null;
+      const point = airDewPoint.has(sensor.area) ? airDewPoint.get(sensor.area) : dewPoint(celsius, sensor.humidity);
+      return celsius - point < settings.dewPointMargin ? { point: point, gap: celsius - point } : null;
+    };
+
+    const deviceName = (id) => {
+      const device = registry.lookUp(id).device;
+      return String((device && (device.name_by_user || device.name)) || attributesOf(id).friendly_name || id).trim();
+    };
+
+    const levelOf = (humidity, limit, isWorthAiring) => {
+      if (isWorthAiring && humidity > limit + settings.urgentAbove) return LEVEL_URGENT;
+      if (isWorthAiring && humidity > limit) return LEVEL_AIR;
+      return humidity > limit - settings.urgentAbove ? LEVEL_WATCH : LEVEL_OK;
+    };
+
+    const trendOf = (id, humidity) => {
+      const before = past ? past[id] : undefined;
+      if (!(settings.trendThreshold > 0) || typeof before !== 'number' || isNaN(humidity)) return 0;
+      const change = Math.round(humidity - before);
+      return Math.abs(change) >= settings.trendThreshold ? change : 0;
+    };
+
+    const rooms = sensors.map((sensor) => {
+      const area = sensor.area ? areas[sensor.area] : null;
+      const celsius = sensor.temperature.celsius;
+      const absolute = absoluteHumidity(celsius, sensor.humidity);
+      const openMinutes = minutesSince(openSince, sensor.area);
+      const isOpenNow = openMinutes !== null;
+      // Window open longer than the airing time and the room too cold: the
+      // walls cool down, moisture would settle on them. Not for wall sensors:
+      // they sit on the cold outer wall and are always colder.
+      const isCoolingDown = isOpenNow && !sensor.type.isWall && openMinutes >= airingMinutes &&
+        settings.coolBelow > 0 && celsius < settings.coolBelow;
+      return {
+        id: sensor.id,
+        area: sensor.area,
+        areaName: area ? area.name : null,
+        floor: area ? (area.floor_id || null) : null,
+        name: String((area && sensorsPerArea.get(sensor.area) === 1)
+          ? area.name + (sensor.type.isWall ? ' (' + texts.wall + ')' : '')
+          : deviceName(sensor.id)),
+        limit: sensor.type.limit,
+        humidity: sensor.humidity,
+        temperature: sensor.temperature,
+        absolute: absolute,
+        level: levelOf(sensor.humidity, sensor.type.limit, absolute - outdoor.absolute >= settings.minDifference),
+        trend: trendOf(sensor.id, sensor.humidity),
+        openMinutes: openMinutes,
+        openEntity: openEntity.get(sensor.area) || null,
+        isTooHumidOutside: isOpenNow && outdoor.absolute > absolute,
+        isCoolingDown: isCoolingDown,
+        isHeating: isOpenNow && heatingAreas.has(sensor.area),
+        fanMinutes: minutesSince(fanSince, sensor.area),
+        isDrying: dryingAreas.has(sensor.area),
+        dew: wallDewPoint(sensor),
+        hoursAbove: hoursAboveLimit(means ? means[sensor.id] : null, sensor.humidity, sensor.type.limit, settings.humidHours, now)
+      };
+    });
+    const collator = intlFor(language).collator;
+    rooms.sort((a, b) => collator.compare(a.name, b.name));
+
+    // --- Floors from top to bottom ---
+    const floorLevel = (id) => {
+      const floor = id ? floors[id] : null;
+      return (floor && floor.level !== null && floor.level !== undefined) ? floor.level : -999;
+    };
+    const floorList = Array.from(new Set(rooms.map((room) => room.floor)))
+      .sort((a, b) => floorLevel(b) - floorLevel(a))
+      .map((id) => ({
+        name: (id && floors[id]) ? floors[id].name : texts.noFloor,
+        rooms: rooms.filter((room) => room.floor === id)
+      }));
+
+    return {
+      settings: settings,
+      language: language,
+      texts: texts,
+      outdoor: outdoor,
+      airingMinutes: airingMinutes,
+      airingIsAutomatic: airingIsAutomatic,
+      rooms: rooms,
+      floors: floorList,
+      ranking: rooms.filter((room) => room.level >= LEVEL_AIR).sort((a, b) => b.absolute - a.absolute),
+      watched: Array.from(watched)
+    };
+  }
+
+  /** Turns the model into HTML. Every name and unit from Home Assistant is escaped. */
+  function renderHtml(model) {
+    const { settings, texts, outdoor, airingMinutes, rooms, floors, ranking } = model;
+    const numberFormat = intlFor(model.language).oneDecimal;
+    const oneDecimal = (value) => (isNaN(value) ? '–' : numberFormat.format(value));
+    const rounded = (value) => (isNaN(value) ? '–' : Math.round(value));
+    const entityLink = (id) => (id ? ` data-entity="${escapeHtml(id)}"` : '');
+    const temperatureText = (temperature) => (isNaN(temperature.value) ? '–' : rounded(temperature.value) + ' ' + escapeHtml(temperature.unit));
+
+    const count = ranking.length;
+    const urgentCount = ranking.filter((room) => room.level === LEVEL_URGENT).length;
+    const mood = count === 0 ? 'ok' : (urgentCount > 0 ? 'urgent' : 'warn');
+    const summary = count === 0 ? texts.ok : (count === 1 ? texts.one : texts.many);
+    const title = escapeHtml(settings.title || texts.title);
+
+    // --- Parts used in several places ---
+    const icon = (name) => `<ha-icon icon="mdi:${name}"></ha-icon>`;
+    const iconBadge = (cssClass, titleText, text, iconName) => `<span class="win${cssClass}"${titleText ? ` title="${titleText}"` : ''}>${text}${icon(iconName)}</span>`;
+    const durationBadge = (minutes, limit, iconName, isClose, short) => {
+      if (minutes === null) return '';
+      const duration = minutes < 90 ? minutes + (short ? '' : ' min') : Math.round(minutes / 60) + ' h';
+      return iconBadge(isClose ? ' close' : (minutes >= limit ? ' long' : ''), '', duration, iconName);
+    };
+    const dewBadge = (room) => {
+      if (!room.dew) return '';
+      const unit = room.temperature.unit;
+      const fahrenheit = isFahrenheit(unit);
+      const gap = oneDecimal(room.dew.gap * (fahrenheit ? 9 / 5 : 1)) + (fahrenheit ? ' °F' : ' K');
+      const point = temperatureText({ value: fahrenheit ? room.dew.point * 9 / 5 + 32 : room.dew.point, unit: unit });
+      const isBelow = room.dew.gap <= 0;
+      return iconBadge(isBelow ? ' close' : ' long', texts.dewTitle(point, gap, isBelow), gap, 'water-thermometer');
+    };
+    const badges = (room, short) => {
+      const html = durationBadge(room.openMinutes, airingMinutes, 'window-open-variant', room.isTooHumidOutside || room.isCoolingDown, short) +
+        (room.isHeating ? iconBadge(' heat', texts.heatOn, '', 'radiator') : '') +
+        durationBadge(room.fanMinutes, settings.fanMinutes, 'fan', false, short) +
+        (room.isDrying ? iconBadge('', texts.dryOn, '', 'air-humidifier') : '') +
+        dewBadge(room) +
+        (short && room.hoursAbove !== null ? iconBadge(' long', texts.since(room.hoursAbove, room.limit), texts.sinceShort(room.hoursAbove), 'timer-sand') : '');
+      return html ? `<span class="badges">${html}</span>` : '';
+    };
+    const roomTemperature = (room) => (room.isCoolingDown ? `<span class="cold">${temperatureText(room.temperature)}</span>` : temperatureText(room.temperature));
+    const trendArrow = (room) => (room.trend ? `<span class="trend" title="${texts.trend(room.trend, TREND_MINUTES)}">${room.trend > 0 ? '↑' : '↓'}</span>` : '');
+    const closeReasons = (room, coolText) => [room.isTooHumidOutside ? texts.whyHumid : '', room.isCoolingDown ? (coolText || texts.whyCool) : ''].filter(Boolean).join(', ');
+
+    // --- Windows to close, one line per area ---
+    const seenAreas = new Set();
+    const roomsToClose = rooms.filter((room) => {
+      if (!(room.isTooHumidOutside || room.isCoolingDown) || seenAreas.has(room.area)) return false;
+      seenAreas.add(room.area);
+      return true;
+    });
+
+    // --- What is missing in the setup ---
+    const problems = [];
+    if (rooms.length === 0) problems.push(texts.eNoRooms);
+    if (!outdoor.id) problems.push(texts.eNoOutside);
+    else if (isNaN(outdoor.temperature.celsius)) problems.push(texts.eNoOutsideTemp);
+    const listRooms = (label, list) => { if (list.length) problems.push(label + ': ' + list.map((room) => escapeHtml(room.name)).join(', ') + '.'); };
+    listRooms(texts.eNoArea, rooms.filter((room) => !room.area));
+    listRooms(texts.eNoTemp, rooms.filter((room) => isNaN(room.temperature.celsius)));
+    const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
+
+    if (settings.compact) {
+      // Compact view: one header line, close-window line, only the house.
+      const closeLine = roomsToClose.length === 0 ? '' : `
+        <div class="cclose">${texts.closeTitle}: ${roomsToClose.map((room) => `<span${entityLink(room.openEntity)}>${escapeHtml(room.areaName || room.name)} (${closeReasons(room, `${texts.whyCool}, ${temperatureText(room.temperature)}`)})</span>`).join(', ')}</div>`;
+      const compactTile = (room) => `
+        <div class="ctile s${room.level}"${entityLink(room.id)} title="${escapeHtml(room.name)}">
+          <div class="tname">${escapeHtml(room.name)}</div>
+          <div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}</div>${badges(room, true)}
+        </div>`;
+      const compactFloors = floors.map((floor) => `
+        <div class="cfloor">
+          <div class="caps">${escapeHtml(floor.name)}</div>
+          <div class="ctiles">${floor.rooms.map(compactTile).join('')}</div>
+        </div>`).join('');
+      return `
+        <div class="cwrap">
+          <div class="ctop">
+            <div class="ctitle">${title} <span class="cpill ${mood}">${count === 0 ? '' : count + ' '}${summary}</span></div>
+            <div class="cout"${entityLink(outdoor.id)}>${outdoor.isWeather ? texts.outShortWeather : texts.outShort} ${oneDecimal(outdoor.absolute)} g/m³ · ${temperatureText(outdoor.temperature)}</div>
+          </div>${closeLine}
+          ${compactFloors}${hint}
+        </div>`;
     }
-    const minutesSince = (map, area) => ((area && map[area]) ? Math.max(0, Math.floor((now - map[area]) / 60000)) : null);
 
-    const deviceName = (k) => {
-      const d = device(k);
-      const n = d ? (d.name_by_user || d.name) : null;
-      return String(n || (S[k].attributes && S[k].attributes.friendly_name) || k).trim();
+    // --- Text next to the big number ---
+    const summaryText = () => {
+      if (count === 0) return texts.okText;
+      const airing = ranking[0].absolute - outdoor.absolute >= settings.clearlyDrierAbove ? texts.airText(airingMinutes) : texts.airLow;
+      // Summer: outside clearly warmer than the rooms to air, airing heats up.
+      const temperatures = ranking.map((room) => room.temperature.celsius).filter((celsius) => !isNaN(celsius));
+      const inside = temperatures.reduce((sum, celsius) => sum + celsius, 0) / temperatures.length;
+      const warmer = outdoor.temperature.celsius - inside;
+      const fahrenheit = isFahrenheit(outdoor.temperature.unit);
+      const warmNote = settings.warmerOutsideAbove > 0 && warmer >= settings.warmerOutsideAbove
+        ? texts.warmText(Math.round(fahrenheit ? warmer * 9 / 5 : warmer) + (fahrenheit ? ' °F' : ' °C'))
+        : '';
+      return (urgentCount > 0 ? texts.urgentCount(urgentCount) : '') + airing + warmNote;
     };
-
-    const raw = Object.keys(S)
-      .filter((k) => isClass(k, 'humidity'))
-      .map((k) => ({ k: k, type: types.find((x) => x.l.length && has(k, x.l)) }))
-      .filter((r) => r.type);
-    const perArea = {};
-    raw.forEach((r) => { const a = areaOf(r.k) || ''; perArea[a] = (perArea[a] || 0) + 1; });
-
-    const rooms = raw.map((r) => {
-      const k = r.k;
-      const h = parseFloat(S[k].state);
-      const t = tempOf(k);
-      const v = absolute(t.c, h);
-      const area = areaOf(k);
-      const a = area ? areas[area] : null;
-      const worth = v - G >= M;
-      let st = 0;
-      if (h > r.type.g + DR && worth) st = 3;
-      else if (h > r.type.g && worth) st = 2;
-      else if (h > r.type.g - DR) st = 1;
-      const name = (a && perArea[area] === 1)
-        ? a.name + (r.type.wall ? ' (' + T.wall + ')' : '')
-        : deviceName(k);
-      const open = minutesSince(openSince, area);
-      const close = [];
-      if (open !== null && !isNaN(G) && !isNaN(v) && G > v) close.push(T.whyHumid);
-      // Window open longer than the airing time and the room below CB:
-      // the walls cool down, moisture would settle on them. Not for wall
-      // sensors: they sit on the cold outer wall and are always colder.
-      const cool = !r.type.wall && open !== null && open >= LR && CB > 0 && !isNaN(t.c) && t.c < CB;
-      if (cool) close.push(T.whyCool);
-      const heat = open !== null && !!heating[area];
-      const was = P[k];
-      const delta = (TH > 0 && typeof was === 'number' && !isNaN(h)) ? Math.round(h - was) : 0;
-      const trend = (TH > 0 && Math.abs(delta) >= TH) ? delta : 0;
-      return { k: k, area: area, floor: a ? (a.floor_id || null) : null, open: open, close: close, cool: cool, heat: heat, trend: trend, fan: minutesSince(fanSince, area), dry: !!(area && drying[area]), v: v, h: h, t: t, st: st, name: name };
-    }).sort((x, y) => x.name.localeCompare(y.name, lang));
-
-    const top = rooms.filter((r) => r.st >= 2).sort((a, b) => b.v - a.v);
-    const count = top.length;
-    const urgent = top.filter((r) => r.st === 3).length;
-    const max = Math.max(14, isNaN(G) ? 0 : G, ...rooms.map((r) => r.v).filter((x) => !isNaN(x)));
-    const gx = (isNaN(G) ? 0 : G / max * 100).toFixed(1);
-
-    const badge = (min, limit, icon, close) => {
-      if (min === null) return '';
-      const dur = min < 90 ? min + ' min' : Math.round(min / 60) + ' h';
-      return `<span class="win${close ? ' close' : (min >= limit ? ' long' : '')}">${dur}<ha-icon icon="${icon}"></ha-icon></span>`;
-    };
-    const tempHtml = (r) => (r.cool ? `<span class="cold">${tempText(r.t)}</span>` : tempText(r.t));
-    const arrow = (r) => (r.trend ? `<span class="trend" title="${T.trend(r.trend, TREND_MINUTES)}">${r.trend > 0 ? '↑' : '↓'}</span>` : '');
-    const badges = (r) => {
-      const heat = r.heat ? `<span class="win heat" title="${T.heatOn}"><ha-icon icon="mdi:radiator"></ha-icon></span>` : '';
-      const dry = r.dry ? `<span class="win" title="${T.dryOn}"><ha-icon icon="mdi:air-humidifier"></ha-icon></span>` : '';
-      const b = badge(r.open, LR, 'mdi:window-open-variant', r.close.length > 0) + heat + badge(r.fan, FR, 'mdi:fan') + dry;
-      return b ? `<span class="badges">${b}</span>` : '';
-    };
-
-    const heroClass = count === 0 ? 'ok' : (urgent > 0 ? 'urgent' : 'warn');
-    const heroTitle = count === 0 ? T.ok : (count === 1 ? T.one : T.many);
-    // Summer: outside clearly warmer than the rooms to air, airing heats up.
-    const topTemps = top.map((r) => r.t.c).filter((x) => !isNaN(x));
-    const inside = topTemps.length ? topTemps.reduce((a, b) => a + b, 0) / topTemps.length : NaN;
-    const warmer = gT.c - inside;
-    const fahrenheit = /F/i.test(gT.unit || '');
-    const warmNote = (WA > 0 && !isNaN(warmer) && warmer >= WA)
-      ? T.warmText(Math.round(fahrenheit ? warmer * 9 / 5 : warmer) + (fahrenheit ? ' °F' : ' °C'))
-      : '';
-    const heroText = count === 0
-      ? T.okText
-      : (urgent > 0 ? T.urgentCount(urgent) : '') + (top[0].v - G >= CLEAR ? T.airText(LR) : T.airLow) + warmNote;
 
     const head = `
       <div class="head">
         <div>
-          <div class="title">${esc(C.title || T.title)}</div>
-          <div class="subtitle">${T.subtitle}</div>
+          <div class="title">${title}</div>
+          <div class="subtitle">${texts.subtitle}</div>
         </div>
-        <div class="outside"${info(refId)}>
-          <div class="caps">${wId ? T.outsideWeather : T.outside}</div>
-          <div class="outval">${f1(G)} g/m³ <span>· ${tempText(gT)} · ${T.pct(rd(gH))}</span></div>
+        <div class="outside"${entityLink(outdoor.id)}>
+          <div class="caps">${outdoor.isWeather ? texts.outsideWeather : texts.outside}</div>
+          <div class="outval">${oneDecimal(outdoor.absolute)} g/m³ <span>· ${temperatureText(outdoor.temperature)} · ${texts.pct(rounded(outdoor.humidity))}</span></div>
         </div>
       </div>`;
 
     const hero = `
-      <div class="hero ${heroClass}">
+      <div class="hero ${mood}">
         <div class="count">${count}</div>
         <div>
-          <div class="herotitle">${heroTitle}</div>
-          <div class="herotext">${heroText}</div>
+          <div class="herotitle">${summary}</div>
+          <div class="herotext">${summaryText()}</div>
         </div>
       </div>`;
 
-    const lines = top.map((r, i) => `
-      <div class="line"${info(r.k)}>
+    // --- Ranking: bar length by absolute humidity, mark = outside ---
+    const values = rooms.map((room) => room.absolute).concat(outdoor.absolute).filter((value) => !isNaN(value));
+    const scaleMax = Math.max(14, ...values);
+    const percentOfScale = (value) => (isNaN(value) ? 0 : value / scaleMax * 100).toFixed(1);
+    const rankingLine = (room, index) => `
+      <div class="line"${entityLink(room.id)}>
         <div class="lhead">
-          <span class="lname">${i + 1}. ${esc(r.name)} ${badges(r)}${r.st === 3 ? ` <span class="tag">${T.urgent}</span>` : ''}</span>
-          <span class="gain s${r.st}">−${f1(r.v - G)} g/m³ ${T.possible}</span>
+          <span class="lname">${index + 1}. ${escapeHtml(room.name)} ${badges(room)}${room.level === LEVEL_URGENT ? ` <span class="tag">${texts.urgent}</span>` : ''}</span>
+          <span class="gain s${room.level}">−${oneDecimal(room.absolute - outdoor.absolute)} g/m³ ${texts.possible}</span>
         </div>
-        <div class="bar"><div class="fill s${r.st}" style="width:${(r.v / max * 100).toFixed(1)}%"></div><div class="mark" style="left:${gx}%"></div></div>
-        <div class="small">${T.inside} ${T.pct(rd(r.h))}${arrow(r)} · ${f1(r.v)} g/m³ · ${tempHtml(r)}${r.heat ? ` · <span class="note">${T.heatOn}</span>` : ''}</div>
-      </div>`).join('');
+        <div class="bar"><div class="fill s${room.level}" style="width:${percentOfScale(room.absolute)}%"></div><div class="mark" style="left:${percentOfScale(outdoor.absolute)}%"></div></div>
+        <div class="small">${texts.inside} ${texts.pct(rounded(room.humidity))}${trendArrow(room)} · ${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}${room.isHeating ? ` · <span class="note">${texts.heatOn}</span>` : ''}</div>
+      </div>`;
+    const rankingPanel = count === 0 ? '' : `
+      <div class="panel ranking">
+        <div class="ptitle">${texts.ranking}</div>
+        ${ranking.map(rankingLine).join('')}
+        <div class="legend"><span class="markkey"></span>${texts.marker}</div>
+      </div>`;
 
-    const closeSeen = {};
-    const closeRooms = rooms.filter((r) => {
-      if (!r.close.length || closeSeen[r.area]) return false;
-      closeSeen[r.area] = true;
-      return true;
-    });
-    const closePanel = closeRooms.length === 0 ? '' : `
+    const closePanel = roomsToClose.length === 0 ? '' : `
       <div class="panel closepanel">
-        <div class="ptitle">${T.closeTitle}</div>
-        ${closeRooms.map((r) => `
-        <div class="line"${info(openId[r.area])}>
+        <div class="ptitle">${texts.closeTitle}</div>
+        ${roomsToClose.map((room) => `
+        <div class="line"${entityLink(room.openEntity)}>
           <div class="lhead">
-            <span class="lname">${esc(areas[r.area] ? areas[r.area].name : r.name)} ${badges(r)}</span>
-            <span class="why">${r.close.map((x) => (x === T.whyCool ? `${x} (${tempText(r.t)})` : x)).join(', ')}</span>
+            <span class="lname">${escapeHtml(room.areaName || room.name)} ${badges(room)}</span>
+            <span class="why">${closeReasons(room, `${texts.whyCool} (${temperatureText(room.temperature)})`)}</span>
           </div>
         </div>`).join('')}
       </div>`;
 
-    const ranking = count === 0 ? '' : `
-      <div class="panel">
-        <div class="ptitle">${T.ranking}</div>
-        ${lines}
-        <div class="legend"><span class="markkey"></span>${T.marker}</div>
+    // --- The house ---
+    const tile = (room) => `
+      <div class="tile s${room.level}"${entityLink(room.id)}>
+        <div class="tname">${escapeHtml(room.name)}</div>
+        <div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}</div>
+        <div class="small">${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}</div>${room.hoursAbove !== null ? `
+        <div class="note since">${texts.since(room.hoursAbove, room.limit)}</div>` : ''}${closeReasons(room) ? `
+        <div class="why">${texts.close}: ${closeReasons(room)}</div>` : ''}${badges(room)}
       </div>`;
-
-    const tile = (r) => `
-      <div class="tile s${r.st}"${info(r.k)}>
-        <div class="tname">${esc(r.name)}</div>
-        <div class="tval">${rd(r.h)}<span>${T.pctSign}</span>${arrow(r)}</div>
-        <div class="small">${f1(r.v)} g/m³ · ${tempHtml(r)}</div>${r.close.length ? `
-        <div class="why">${T.close}: ${r.close.join(', ')}</div>` : ''}${badges(r)}
-      </div>`;
-
-    const level = (f) => {
-      const x = f ? floors[f] : null;
-      return (x && x.level !== null && x.level !== undefined) ? x.level : -999;
-    };
-    const floorIds = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => level(b) - level(a));
-    const floorHtml = floorIds.map((f) => {
-      const label = (f && floors[f]) ? floors[f].name : T.noFloor;
-      return `
+    const floorHtml = floors.map((floor) => `
         <div class="floor">
-          <div class="caps">${esc(label)}</div>
-          <div class="tiles">${rooms.filter((r) => r.floor === f).map(tile).join('')}</div>
-        </div>`;
-    }).join('');
+          <div class="caps">${escapeHtml(floor.name)}</div>
+          <div class="tiles">${floor.rooms.map(tile).join('')}</div>
+        </div>`).join('');
+    const legendChip = (level, text) => `<span class="chip"><span class="dot s${level}"></span>${text}</span>`;
+    const rules = texts.rule({
+      room: settings.limits.room,
+      basement: settings.limits.basement,
+      bathroom: settings.limits.bathroom,
+      wall: settings.limits.wall,
+      minDifference: oneDecimal(settings.minDifference),
+      urgentAbove: settings.urgentAbove,
+      airingMinutes: airingMinutes,
+      airingIsAutomatic: model.airingIsAutomatic,
+      fanMinutes: settings.fanMinutes,
+      coolBelow: settings.coolBelow
+    }) +
+      (settings.trendThreshold > 0 ? texts.ruleTrend(settings.trendThreshold, TREND_MINUTES) : '') +
+      (settings.dewPointMargin > 0 ? texts.ruleDew(settings.dewPointMargin) : '') +
+      (settings.humidHours > 0 ? texts.ruleSince(settings.humidHours) : '');
 
-    const chip = (i, t) => `<span class="chip"><span class="dot s${i}"></span>${t}</span>`;
-
-    const problems = [];
-    if (rooms.length === 0) problems.push(T.eNoRooms);
-    if (!refId) problems.push(T.eNoOutside);
-    else if (isNaN(gT.c)) problems.push(T.eNoOutsideTemp);
-    const noArea = rooms.filter((r) => !r.area).map((r) => esc(r.name));
-    if (noArea.length) problems.push(T.eNoArea + ': ' + noArea.join(', ') + '.');
-    const noTemp = rooms.filter((r) => isNaN(r.t.c)).map((r) => esc(r.name));
-    if (noTemp.length) problems.push(T.eNoTemp + ': ' + noTemp.join(', ') + '.');
-    const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
-
-    const rule = T.rule({ raum: gRoom, keller: gBasement, bad: gBath, wand: gWall, m: f1(M), dr: DR, lr: LR, auto: LR_AUTO, fr: FR, cb: CB }) + (TH > 0 ? T.ruleTrend(TH, TREND_MINUTES) : '');
+    // Twice in the page, only one is visible: below the house or, on a tablet
+    // in landscape, below the ranking (aside).
+    const rulesBlock = (cssClass) => `<details class="rules${cssClass}"><summary>${texts.rulesTitle}</summary><div class="rule">${rules}</div></details>`;
 
     const house = `
-      <div class="panel">
+      <div class="panel house">
         <div class="phead">
-          <div class="ptitle">${T.house}</div>
-          <div class="chips">${chip(3, T.st3)}${chip(2, T.st2)}${chip(1, T.st1)}${chip(0, T.st0)}</div>
+          <div class="ptitle">${texts.house}</div>
+          <div class="chips">${legendChip(LEVEL_URGENT, texts.st3)}${legendChip(LEVEL_AIR, texts.st2)}${legendChip(LEVEL_WATCH, texts.st1)}${legendChip(LEVEL_OK, texts.st0)}</div>
         </div>
+        <div class="floors">
         <svg viewBox="0 0 600 46" preserveAspectRatio="none" class="roof"><path d="M4 44 L300 4 L596 44" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>
         ${floorHtml}
-        <details class="rules"><summary>${T.rulesTitle}</summary><div class="rule">${rule}</div></details>${hint}
+        </div>
+        ${rulesBlock('')}${hint}
       </div>`;
 
     return `
       <div class="wrap">
         ${head}
         <div class="cols">
-          <div class="left">${hero}${closePanel}${ranking}</div>
+          <div class="left">${hero}${closePanel}${rankingPanel}${rulesBlock(' aside')}</div>
           <div class="right">${house}</div>
         </div>
       </div>`;
   }
 
+  /**
+   * Builds the card content as HTML. Pure function of its arguments, so it
+   * can be tested outside the browser.
+   * labelNames: optional map label_id -> name (lower case), to match
+   * configured labels by name as well as by id.
+   * past: optional map entity_id -> humidity TREND_MINUTES ago, for the
+   * trend arrow.
+   * means: optional map entity_id -> [{ start: ms, value: mean humidity }]:
+   * hourly means of the last HOURLY_MEANS_DAYS, before that daily means, for
+   * the time above the limit.
+   */
+  function buildHtml(hass, config, now, labelNames, past, means) {
+    return renderHtml(buildModel(hass || {}, config, now || Date.now(), labelNames, past, means));
+  }
+
   const STYLE = `
     :host {
-      /* Farben folgen dem Theme: Grund, Schrift und Linien aus Home Assistant,
-         die vier Ampelfarben werden je nach Theme heller oder dunkler gemischt. */
+      /* Colours follow the theme: background, text and lines come from Home
+         Assistant, the four level colours are mixed lighter or darker. */
       --lc-bg: var(--ha-card-background, var(--card-background-color, #fff));
       --lc-text: var(--primary-text-color, #212121);
       --lc-muted: var(--secondary-text-color, #727272);
@@ -638,6 +949,26 @@
       display: block;
     }
     ha-card { display: block; color: var(--lc-text); padding: 28px; box-sizing: border-box; overflow: hidden; }
+    :host([compact]) ha-card { padding: 14px; }
+    .cwrap { display: flex; flex-direction: column; gap: 10px; }
+    .ctop { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; }
+    .ctitle { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; }
+    .cpill { font-size: 12px; font-weight: 600; border-radius: 8px; padding: 2px 8px; border: 1px solid; }
+    .cpill.ok { background: var(--lc-blue-bg); border-color: var(--lc-blue-bd); color: var(--lc-blue); }
+    .cpill.warn { background: var(--lc-s2-bg); border-color: var(--lc-s2-bd); color: var(--lc-s2-fg); }
+    .cpill.urgent { background: var(--lc-s3-bg); border-color: var(--lc-s3-bd); color: var(--lc-s3-fg); }
+    .cout { cursor: pointer; font-size: 12px; color: var(--lc-blue); }
+    .cclose { font-size: 12px; font-weight: 600; color: var(--lc-red); }
+    .cclose span { cursor: pointer; }
+    .cfloor { display: flex; flex-direction: column; gap: 4px; }
+    .ctiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+    .ctile { cursor: pointer; border-radius: 10px; padding: 6px 8px; border: 1px solid; min-width: 0; }
+    .ctile .tname { font-size: 12px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .ctile .tval { font-size: 20px; }
+    .ctile .tval .trend { font-size: 15px; margin-left: 3px; }
+    .ctile .badges { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 2px 0 0; }
+    .ctile .win { font-size: 11px; gap: 2px; }
+    .ctile .win ha-icon { --mdc-icon-size: 15px; width: 15px; height: 15px; }
     .wrap { max-width: 1216px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
     .head { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: flex-end; }
     .title { font-size: 38px; font-weight: 700; letter-spacing: -0.5px; line-height: 1.1; }
@@ -675,6 +1006,7 @@
     .dot { width: 12px; height: 12px; border-radius: 4px; border: 1px solid; }
     .roof { width: 100%; height: 46px; display: block; }
     .roof path { stroke: var(--lc-roof); }
+    .floors { display: contents; }
     .floor { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--lc-line); }
     .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
     .tile { cursor: pointer; border-radius: 14px; padding: 14px; border: 1px solid; }
@@ -684,6 +1016,7 @@
     .tval .trend { font-size: 20px; font-weight: 700; margin-left: 6px; color: var(--lc-soft); }
     .small .trend { font-weight: 700; margin-left: 3px; color: var(--lc-soft); }
     .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); margin-top: 8px; }
+    .rules.aside { display: none; }
     .rules summary { font-size: 12px; color: var(--lc-muted); cursor: pointer; }
     .hint { font-size: 12px; line-height: 1.5; color: var(--lc-s2-fg); }
     .badges { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex: none; vertical-align: middle; }
@@ -692,62 +1025,306 @@
     .win.close { color: var(--lc-red); }
     .why { font-size: 12px; font-weight: 600; color: var(--lc-red); }
     .note { font-size: 12px; font-weight: 600; color: var(--lc-soft); }
+    .note.since { color: var(--lc-orange); margin-top: 2px; }
     .tile .why { margin-top: 4px; }
     .cold { font-weight: 600; color: var(--lc-red); }
     .win.heat { color: var(--lc-orange); }
     .tile .badges { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; }
     .closepanel { border-color: var(--lc-red-bd); }
-    .win ha-icon { --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
+    .win ha-icon { display: flex; --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
     .s0 { --bg: var(--lc-s0-bg); --bd: var(--lc-s0-bd); --fg: var(--lc-s0-fg); }
     .s1 { --bg: var(--lc-s1-bg); --bd: var(--lc-s1-bd); --fg: var(--lc-s1-fg); }
     .s2 { --bg: var(--lc-s2-bg); --bd: var(--lc-s2-bd); --fg: var(--lc-s2-fg); }
     .s3 { --bg: var(--lc-s3-bg); --bd: var(--lc-s3-bd); --fg: var(--lc-s3-fg); }
-    .tile, .dot { background: var(--bg); border-color: var(--bd); }
+    .tile, .ctile, .dot { background: var(--bg); border-color: var(--bd); }
     .tval, .gain { color: var(--fg); }
     .fill { background: var(--bd); }
-    @media (max-width: 600px) { ha-card { padding: 16px; } .title { font-size: 30px; } .count { font-size: 64px; } }
+    @media (max-width: 559px) { ha-card { padding: 16px; } .title { font-size: 30px; } .count { font-size: 64px; } }
+    /* Desktop: a little denser than the phone, so the house fits Full HD. */
+    @media (min-width: 560px) {
+      ha-card { padding: 20px; }
+      .wrap { gap: 18px; }
+      .title { font-size: 30px; }
+      .subtitle { font-size: 14px; margin-top: 3px; }
+      .outside { border-radius: 12px; padding: 8px 14px; }
+      .outval { font-size: 16px; }
+      .cols { gap: 18px; }
+      .left { gap: 16px; }
+      .hero { border-radius: 16px; padding: 16px 20px; gap: 18px; }
+      .count { font-size: 70px; }
+      .herotitle { font-size: 21px; }
+      .herotext { margin-top: 4px; }
+      .panel { border-radius: 16px; padding: 16px 18px; gap: 12px; }
+      .ptitle { font-size: 17px; }
+      .line { gap: 5px; }
+      .roof { height: 28px; }
+      .floor { gap: 5px; padding-bottom: 10px; }
+      .tile { border-radius: 12px; padding: 8px 12px; }
+      .tval { font-size: 25px; line-height: 1.15; }
+      .tval .trend { font-size: 18px; }
+      .tile .badges { margin-top: 5px; }
+    }
+    /* Tablet: portrait up to 1100 px wide, landscape up to 900 px high.
+       Denser, so the house fits the screen. A narrow card (portrait or with
+       the sidebar open) puts the house below a two-column ranking. */
+    @media (min-width: 560px) and (max-width: 1100px), (min-width: 560px) and (max-height: 930px) {
+      ha-card { padding: 14px; }
+      .wrap { gap: 12px; }
+      .head { gap: 12px; align-items: center; }
+      .title { font-size: 24px; }
+      .subtitle { font-size: 13px; margin-top: 2px; }
+      .outside { border-radius: 10px; padding: 6px 12px; }
+      .outval { font-size: 15px; margin-top: 0; }
+      .cols { gap: 12px; }
+      .left { flex-basis: 250px; gap: 12px; }
+      .right { flex-basis: 420px; }
+      .hero { border-radius: 14px; padding: 12px 14px; gap: 14px; }
+      .count { font-size: 52px; }
+      .herotitle { font-size: 18px; }
+      .herotext { font-size: 13px; line-height: 1.35; margin-top: 3px; }
+      .panel { border-radius: 14px; padding: 10px 14px; }
+      .ptitle { font-size: 16px; }
+      .phead { gap: 6px 12px; }
+      .chips { gap: 10px; }
+      .line { gap: 4px; }
+      .lname { font-size: 14px; }
+      .gain { font-size: 13px; }
+      .bar { height: 8px; }
+      .roof { height: 14px; }
+      .floor { gap: 3px; padding-bottom: 6px; }
+      .tiles { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+      .tile { border-radius: 10px; padding: 5px 9px; }
+      .tval { font-size: 22px; line-height: 1.15; }
+      .tval .trend { font-size: 16px; margin-left: 4px; }
+      .tile .why { margin-top: 2px; }
+      .tile .badges { gap: 2px 10px; margin-top: 3px; }
+      .win ha-icon { --mdc-icon-size: 16px; width: 16px; height: 16px; }
+      .panel { gap: 8px; }
+      .content { container-type: inline-size; }
+      @container (max-width: 800px) {
+        .left, .right { flex-basis: 100%; }
+        .ranking { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; }
+        .ranking .ptitle, .ranking .legend { grid-column: 1 / -1; }
+      }
+    }
+    /* Tablet, e.g. on the wall: everything on one screen without scrolling.
+       Floor names beside the rooms, and the ranking without the readings
+       that the tiles show anyway. */
+    @media (min-width: 560px) and (max-width: 1100px) and (orientation: portrait), (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
+      ha-card { padding: 10px 12px; }
+      .wrap { gap: 8px; }
+      .title { font-size: 21px; }
+      .subtitle { display: none; }
+      /* The roof sits on the rooms, not on the floor names beside them. */
+      .roof { height: 28px; font-size: 12px; margin: -2px 0 -2px calc(8.6em + 8px); width: calc(100% - 8.6em - 8px); }
+      .roof path { vector-effect: non-scaling-stroke; stroke-width: 3px; }
+      .outside { padding: 3px 10px; display: flex; align-items: baseline; gap: 10px; }
+      .outside .caps { font-size: 11px; }
+      .cols { gap: 10px; }
+      .left { gap: 8px; }
+      .hero { padding: 8px 12px; gap: 12px; }
+      .count { font-size: 42px; }
+      .herotitle { font-size: 16px; }
+      .herotext { font-size: 12px; margin-top: 1px; }
+      .panel { padding: 8px 12px; gap: 6px; }
+      .ptitle { font-size: 15px; }
+      .ranking { gap: 8px 24px; }
+      .line { gap: 3px; }
+      .line .small { display: none; }
+      .lname, .gain { font-size: 13px; }
+      .bar { height: 6px; }
+      .mark { top: -3px; bottom: -3px; }
+      .floor { display: grid; font-size: 12px; grid-template-columns: 8.6em 1fr; align-items: center; gap: 8px; padding-bottom: 6px; }
+      .floor .caps { font-size: inherit; letter-spacing: 0; text-transform: none; overflow-wrap: anywhere; }
+      .tiles { grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 6px; }
+      .tile { padding: 4px 8px; min-width: 0; }
+      .tile .badges { margin-top: 1px; }
+    }
+    /* Landscape: always two columns, even with the sidebar open. */
+    @media (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
+      .wrap { max-width: 1440px; }
+      .cols { flex-wrap: nowrap; }
+      .left { flex: 1 1 0; }
+      .right { flex: 2 1 0; }
+      .ranking { display: flex; }
+      .house .rules { display: none; }
+      .rules.aside { display: block; padding: 0 14px; }
+      .house .floor:last-of-type { border-bottom: 0; padding-bottom: 2px; }
+    }
+    /* Larger tablets, e.g. 10 inch on the wall: room for larger text. */
+    @media (min-width: 1100px) and (min-height: 740px) and (max-height: 930px) and (orientation: landscape) {
+      ha-card { padding-top: 20px; }
+      .wrap { gap: 10px; }
+      .title { font-size: 24px; }
+      .outval { font-size: 16px; }
+      .hero { padding: 10px 14px; }
+      .count { font-size: 50px; }
+      .herotitle { font-size: 18px; }
+      .herotext { font-size: 13px; }
+      .panel { padding: 10px 14px; gap: 5px; }
+      .ptitle { font-size: 16px; }
+      .ranking { gap: 13px; }
+      .line { gap: 5px; }
+      .lname, .gain { font-size: 15px; }
+      .bar { height: 8px; }
+      .floor { font-size: 13px; padding-bottom: 5px; }
+      .roof { height: 44px; font-size: 13px; }
+      .tile { padding: 5px 9px; }
+      .tname { font-size: 14px; }
+      .tval { font-size: 24px; }
+      .tile .small, .tile .note, .tile .win { font-size: 13px; }
+    }
+    /* Small tablets (e.g. 1024 x 600): the tiles show what the compact view shows. */
+    @media (min-width: 760px) and (max-height: 650px) and (orientation: landscape) {
+      ha-card { padding: 8px 10px; }
+      .wrap { gap: 6px; }
+      .title { font-size: 18px; }
+      .count { font-size: 34px; }
+      .panel { padding: 6px 10px; gap: 4px; }
+      .ranking { gap: 6px; }
+      .ranking .legend { display: none; }
+      .floor { font-size: 11px; padding-bottom: 4px; }
+      .roof { height: 22px; font-size: 11px; }
+      .tile { padding: 3px 7px; }
+      .tile .small { display: none; }
+      .tname { font-size: 12px; }
+      .tval { font-size: 18px; }
+      .note.since { font-size: 11px; margin-top: 0; }
+      .tile .badges { gap: 0 8px; margin-top: 0; }
+      .tile .win { font-size: 11px; }
+    }
+    /* Narrow tablets in portrait (e.g. 600 x 960). */
+    @media (min-width: 560px) and (max-width: 740px) and (orientation: portrait) {
+      .tile .small, .line .badges, .tag, .ranking .legend { display: none; }
+      .tile { padding: 3px 7px; }
+      .tile .badges { gap: 0 8px; margin-top: 0; }
+      .floor { font-size: 11px; padding-bottom: 4px; }
+      .roof { height: 22px; font-size: 11px; }
+    }
+    /* Very low screens (e.g. 853 x 533): icons and notes only in the house. */
+    @media (min-width: 760px) and (max-height: 560px) and (orientation: landscape) {
+      .herotext, .chips, .line .badges, .tag { display: none; }
+    }
+    /* Where supported, the floor names share one column that is as wide as the
+       longest name, whatever text size is set on the device. */
+    @supports (grid-template-columns: subgrid) {
+      @media (min-width: 560px) and (max-width: 1100px) and (orientation: portrait), (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
+        .floors { display: grid; grid-template-columns: fit-content(180px) minmax(0, 1fr); column-gap: 10px; row-gap: inherit; }
+        .floor { grid-column: 1 / -1; grid-template-columns: subgrid; }
+        .roof { grid-column: 2; width: 100%; margin-left: 0; }
+      }
+    }
   `;
 
   const Base = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
 
+  /** One kind of data the card requests from Home Assistant, with its schedule. */
+  const createRequest = () => ({ data: null, ids: new Set(), nextAt: 0, busyUntil: 0, failures: 0 });
+
+  /** Label names: map label_id -> name, both lower case. */
+  const requestLabelNames = (hass) => hass.callWS({ type: 'config/label_registry/list' }).then((labels) => {
+    const names = {};
+    (labels || []).forEach((label) => { if (label && label.label_id) names[lower(label.label_id)] = lower(label.name); });
+    return names;
+  });
+
+  /** Humidity TREND_MINUTES ago: the state at the start of a one minute window. */
+  const requestPast = (hass, ids, now) => {
+    const start = now - TREND_MINUTES * MINUTE;
+    return hass.callWS({
+      type: 'history/history_during_period',
+      start_time: new Date(start).toISOString(),
+      end_time: new Date(start + MINUTE).toISOString(),
+      entity_ids: ids,
+      minimal_response: true,
+      no_attributes: true,
+      significant_changes_only: false
+    }).then((history) => {
+      const past = {};
+      Object.keys(history || {}).forEach((id) => {
+        const first = history[id] && history[id][0];
+        const humidity = first ? parseFloat(first.s !== undefined ? first.s : first.state) : NaN;
+        if (!isNaN(humidity)) past[id] = humidity;
+      });
+      return past;
+    });
+  };
+
+  /**
+   * Mean humidity from the long-term statistics: hourly for the last days,
+   * daily before that, so a room that has been humid for weeks shows its
+   * real duration.
+   */
+  const requestMeans = (hass, ids, now) => {
+    const statistics = (days, period) => hass.callWS({
+      type: 'recorder/statistics_during_period',
+      start_time: new Date(now - days * DAY).toISOString(),
+      statistic_ids: ids,
+      period: period,
+      types: ['mean']
+    });
+    const toMeans = (result, id) => ((result && result[id]) || [])
+      .map((row) => ({ start: typeof row.start === 'number' ? row.start : Date.parse(row.start), value: row.mean }))
+      .filter((mean) => !isNaN(mean.start) && typeof mean.value === 'number');
+    return Promise.all([statistics(HOURLY_MEANS_DAYS, 'hour'), statistics(DAILY_MEANS_DAYS, 'day')]).then(([hourly, daily]) => {
+      const means = {};
+      ids.forEach((id) => {
+        const hours = toMeans(hourly, id);
+        const firstHour = hours.reduce((first, mean) => Math.min(first, mean.start), Infinity);
+        means[id] = toMeans(daily, id).filter((mean) => mean.start + DAY <= firstHour).concat(hours);
+      });
+      return means;
+    });
+  };
+
   class LueftenCard extends Base {
+    constructor() {
+      super();
+      this._labels = createRequest();
+      this._past = createRequest();
+      this._means = createRequest();
+    }
+
     static getConfigElement() { return document.createElement(EDITOR); }
     static getStubConfig() { return {}; }
 
     setConfig(config) {
       if (!config || typeof config !== 'object') throw new Error('Invalid configuration');
       this._config = config;
-      this._last = null;
-      this._histAt = 0;
+      if (typeof this.toggleAttribute === 'function') this.toggleAttribute('compact', !!config.compact);
       this._schedule();
     }
 
+    // Called on every state change in Home Assistant, often several times a
+    // second. Only changes the card depends on cause a new evaluation.
     set hass(hass) {
+      const previous = this._hass;
       this._hass = hass;
-      if (!this._labelsAsked && hass && typeof hass.callWS === 'function') {
-        this._labelsAsked = true;
-        hass.callWS({ type: 'config/label_registry/list' }).then((list) => {
-          const m = {};
-          (list || []).forEach((l) => { if (l && l.label_id) m[low(l.label_id)] = low(l.name); });
-          this._labelNames = m;
-          this._last = null;
-          this._schedule();
-        }).catch(() => { /* names stay unknown, ids still work */ });
-      }
-      this._schedule();
+      if (this._isAffected(previous, hass)) this._schedule();
     }
 
     connectedCallback() {
       this._schedule();
-      if (!this._timer) this._timer = setInterval(() => this._schedule(), 30000);
+      // Minutes go on without a state change; also catches new entities.
+      if (!this._timer) this._timer = setInterval(() => this._schedule(), TICK);
     }
 
     disconnectedCallback() {
       if (this._timer) { clearInterval(this._timer); this._timer = null; }
     }
 
-    getCardSize() { return 12; }
-    getGridOptions() { return { columns: 'full' }; }
+    getCardSize() { return this._config && this._config.compact ? 5 : 12; }
+    getGridOptions() {
+      return (this._config && this._config.compact) ? { columns: 12, min_columns: 6 } : { columns: 'full' };
+    }
+
+    _isAffected(previous, next) {
+      if (!previous || !next || !this._watched) return true;
+      if (['entities', 'devices', 'areas', 'floors', 'locale', 'language'].some((key) => previous[key] !== next[key])) return true;
+      const before = previous.states || {};
+      const after = next.states || {};
+      return before !== after && this._watched.some((id) => before[id] !== after[id]);
+    }
 
     _schedule() {
       if (this._pending) return;
@@ -755,67 +1332,139 @@
       Promise.resolve().then(() => { this._pending = false; this._render(); });
     }
 
-    // Humidity TREND_MINUTES ago, for the trend arrow: one small history
-    // request for the humidity sensors, at most every 5 minutes.
-    _history() {
-      const H = this._hass;
-      if (!H || typeof H.callWS !== 'function' || this._histBusy) return;
-      if (num(this._config.trend_threshold, DEFAULTS.trend_threshold) <= 0) return;
+    /**
+     * Sends a request when it is due: after interval, or at once if ids has
+     * new entities. After a failure it tries again at the next tick, then
+     * with growing pauses, so a missing integration is not asked forever.
+     */
+    _load(request, name, ids, interval, send) {
       const now = Date.now();
-      if (this._histAt && now - this._histAt < 5 * 60000) return;
-      const S = H.states || {};
-      const ids = Object.keys(S).filter((k) => k.startsWith('sensor.') && S[k].attributes && S[k].attributes.device_class === 'humidity');
-      if (!ids.length) return;
-      this._histBusy = true;
-      this._histAt = now;
-      const start = new Date(now - TREND_MINUTES * 60000);
-      H.callWS({
-        type: 'history/history_during_period',
-        start_time: start.toISOString(),
-        end_time: new Date(start.getTime() + 60000).toISOString(),
-        entity_ids: ids,
-        minimal_response: true,
-        no_attributes: true,
-        significant_changes_only: false
-      }).then((res) => {
-        const m = {};
-        Object.keys(res || {}).forEach((k) => {
-          const e = res[k] && res[k][0];
-          const v = e ? parseFloat(e.s !== undefined ? e.s : e.state) : NaN;
-          if (!isNaN(v)) m[k] = v;
-        });
-        this._past = m;
-      }).catch(() => { this._past = null; }).then(() => {
-        this._histBusy = false;
-        this._last = null;
+      const isKnown = ids.every((id) => request.ids.has(id));
+      if (!ids.length || now < request.busyUntil || (now < request.nextAt && (isKnown || request.failures))) return;
+      const hass = this._hass;
+      if (typeof hass.callWS !== 'function') return;
+      request.busyUntil = now + REQUEST_TIMEOUT;
+      request.ids = new Set(ids);
+      Promise.resolve().then(() => send(hass, ids, now)).then((data) => {
+        request.data = data;
+        request.failures = 0;
+        request.nextAt = now + interval;
+      }, (err) => {
+        if (!request.failures) console.warn('lueften-card: ' + name + ' not available', err);
+        request.data = null;
+        request.nextAt = now + Math.min(interval, MAX_RETRY, FIRST_RETRY * Math.pow(2, request.failures));
+        request.failures += 1;
+      }).then(() => {
+        request.busyUntil = 0;
         this._schedule();
+      });
+    }
+
+    _loadData(model) {
+      const ids = model.rooms.map((room) => room.id);
+      this._load(this._labels, 'label names', ['labels'], Infinity, requestLabelNames);
+      if (model.settings.trendThreshold > 0) this._load(this._past, 'history', ids, PAST_INTERVAL, requestPast);
+      if (model.settings.humidHours > 0) this._load(this._means, 'statistics', ids, MEANS_INTERVAL, requestMeans);
+    }
+
+    _createContent() {
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = `<style>${STYLE}</style><ha-card><div class="content"></div></ha-card>`;
+      this._content = root.querySelector('.content');
+      // The rules text is folded; keep it open across re-renders.
+      root.addEventListener('toggle', (ev) => {
+        if (ev.target && ev.target.classList && ev.target.classList.contains('rules')) this._rulesOpen = ev.target.open;
+      }, true);
+      root.addEventListener('click', (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest('[data-entity]') : null;
+        if (!target) return;
+        this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: target.getAttribute('data-entity') } }));
       });
     }
 
     _render() {
       if (!this._hass || !this._config) return;
-      this._history();
-      if (!this._root) {
-        this._root = this.attachShadow({ mode: 'open' });
-        this._root.innerHTML = `<style>${STYLE}</style><ha-card><div class="content"></div></ha-card>`;
-        this._content = this._root.querySelector('.content');
-        // The rules text is folded; keep it open across re-renders.
-        this._root.addEventListener('toggle', (ev) => {
-          if (ev.target && ev.target.classList && ev.target.classList.contains('rules')) this._rulesOpen = ev.target.open;
-        }, true);
-        this._root.addEventListener('click', (ev) => {
-          const el = ev.target && ev.target.closest ? ev.target.closest('[data-entity]') : null;
-          if (!el) return;
-          this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: el.getAttribute('data-entity') } }));
-        });
+      if (!this._content) this._createContent();
+      let html;
+      try {
+        const model = buildModel(this._hass, this._config, Date.now(), this._labels.data, this._past.data, this._means.data);
+        html = renderHtml(model);
+        this._watched = model.watched;
+        this._error = null;
+        this._loadData(model);
+      } catch (err) {
+        // Show a note instead of an empty or outdated card; log each error once.
+        this._watched = null;
+        if (this._error !== String(err)) console.error('lueften-card:', err);
+        this._error = String(err);
+        html = `<div class="hint">${pickTexts(TEXT, languageOf(this._hass)).eInternal}</div>`;
       }
-      const html = buildHtml(this._hass, this._config, Date.now(), this._labelNames, this._past);
-      if (html === this._last) return;
-      this._last = html;
+      if (html === this._html) return;
+      this._html = html;
       this._content.innerHTML = html;
-      const rules = this._content.querySelector('details.rules');
-      if (rules && this._rulesOpen) rules.open = true;
+      if (this._rulesOpen) this._content.querySelectorAll('details.rules').forEach((rules) => { rules.open = true; });
     }
+  }
+
+  // --- Card editor ---
+  const numberField = (name, max, step, unit) => {
+    const number = { min: 0, max: max, step: step, mode: 'box' };
+    if (unit) number.unit_of_measurement = unit;
+    return { name: name, selector: { number: number } };
+  };
+  const labelField = (name) => ({ name: name, selector: { label: { multiple: true } } });
+  const entityField = (name, domain) => ({ name: name, selector: { entity: { domain: domain } } });
+  const section = (name, schema) => ({ name: name, type: 'expandable', flatten: true, expanded: false, schema: schema });
+  const EDITOR_SCHEMA = [
+    { name: 'title', selector: { text: {} } },
+    { name: 'compact', selector: { boolean: {} } },
+    section('sec_labels', [
+      labelField('labels_room'),
+      labelField('labels_basement'),
+      labelField('labels_bathroom'),
+      labelField('labels_wall'),
+      labelField('labels_outdoor'),
+      entityField('weather_entity', 'weather'),
+      labelField('labels_opening'),
+      labelField('labels_fan'),
+      labelField('labels_dehumidifier')
+    ]),
+    section('sec_limits', [
+      { name: '', type: 'grid', schema: [
+        numberField('limit_room', 100, 1, '%'),
+        numberField('limit_basement', 100, 1, '%'),
+        numberField('limit_bathroom', 100, 1, '%'),
+        numberField('limit_wall', 100, 1, '%')
+      ] }
+    ]),
+    section('sec_rules', [
+      numberField('urgent_above', 50, 1),
+      numberField('min_difference', 10, 0.1, 'g/m³'),
+      entityField('min_difference_entity', 'input_number'),
+      numberField('airing_enough_minutes', 240, 1, 'min'),
+      numberField('fan_enough_minutes', 240, 1, 'min'),
+      numberField('clearly_drier_above', 10, 0.1, 'g/m³'),
+      numberField('trend_threshold', 50, 1),
+      numberField('cool_below', 25, 0.5, '°C'),
+      numberField('warmer_outside_above', 20, 0.5, '°C'),
+      numberField('dew_point_margin', 10, 0.5, 'K'),
+      numberField('humid_hours', 48, 1, 'h')
+    ])
+  ];
+
+  /**
+   * Config to save: the values from the form without defaults, plus all
+   * settings that do not belong to this card (grid_options, visibility, …).
+   */
+  function mergeEditorValue(config, value) {
+    const merged = { type: 'custom:' + CARD };
+    Object.keys(config || {}).forEach((key) => { if (!hasOwn(DEFAULTS, key)) merged[key] = config[key]; });
+    Object.keys(DEFAULTS).forEach((key) => {
+      const entry = (value || {})[key];
+      if (entry === '' || entry === null || entry === undefined) return;
+      if (JSON.stringify(entry) !== JSON.stringify(DEFAULTS[key])) merged[key] = entry;
+    });
+    return merged;
   }
 
   class LueftenCardEditor extends Base {
@@ -824,79 +1473,33 @@
       this._render();
     }
 
+    // Runs on every state change: the form only needs the new hass object.
     set hass(hass) {
       this._hass = hass;
       if (this._form) this._form.hass = hass;
-      this._render();
-    }
-
-    _schema() {
-      const pct = { number: { min: 0, max: 100, step: 1, mode: 'box', unit_of_measurement: '%' } };
-      const label = { label: { multiple: true } };
-      return [
-        { name: 'title', selector: { text: {} } },
-        { name: 'sec_labels', type: 'expandable', flatten: true, expanded: false, schema: [
-          { name: 'labels_room', selector: label },
-          { name: 'labels_basement', selector: label },
-          { name: 'labels_bathroom', selector: label },
-          { name: 'labels_wall', selector: label },
-          { name: 'labels_outdoor', selector: label },
-          { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
-          { name: 'labels_opening', selector: label },
-          { name: 'labels_fan', selector: label },
-          { name: 'labels_dehumidifier', selector: label }
-        ] },
-        { name: 'sec_limits', type: 'expandable', flatten: true, expanded: false, schema: [
-          { name: '', type: 'grid', schema: [
-            { name: 'limit_room', selector: pct },
-            { name: 'limit_basement', selector: pct },
-            { name: 'limit_bathroom', selector: pct },
-            { name: 'limit_wall', selector: pct }
-          ] }
-        ] },
-        { name: 'sec_rules', type: 'expandable', flatten: true, expanded: false, schema: [
-          { name: 'urgent_above', selector: { number: { min: 0, max: 50, step: 1, mode: 'box' } } },
-          { name: 'min_difference', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } },
-          { name: 'min_difference_entity', selector: { entity: { domain: 'input_number' } } },
-          { name: 'airing_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
-          { name: 'fan_enough_minutes', selector: { number: { min: 0, max: 240, step: 1, mode: 'box', unit_of_measurement: 'min' } } },
-          { name: 'clearly_drier_above', selector: { number: { min: 0, max: 10, step: 0.1, mode: 'box', unit_of_measurement: 'g/m³' } } },
-          { name: 'trend_threshold', selector: { number: { min: 0, max: 50, step: 1, mode: 'box' } } },
-          { name: 'cool_below', selector: { number: { min: 0, max: 25, step: 0.5, mode: 'box', unit_of_measurement: '°C' } } },
-          { name: 'warmer_outside_above', selector: { number: { min: 0, max: 20, step: 0.5, mode: 'box', unit_of_measurement: '°C' } } }
-        ] }
-      ];
+      else this._render();
     }
 
     _render() {
       if (!this._hass || !this._config) return;
-      const t = pick(EDITOR_TEXT, langOf(this._hass));
       if (!this._form) {
+        const texts = pickTexts(EDITOR_TEXT, languageOf(this._hass));
         this._form = document.createElement('ha-form');
-        this._form.computeLabel = (s) => t[s.name] || s.name;
-        this._form.addEventListener('value-changed', (ev) => this._changed(ev));
+        this._form.computeLabel = (field) => texts[field.name] || field.name;
+        this._form.addEventListener('value-changed', (ev) => this._valueChanged(ev));
+        this._form.hass = this._hass;
+        this._form.schema = EDITOR_SCHEMA;
         this.appendChild(this._form);
       }
       const data = Object.assign({}, DEFAULTS, this._config);
-      LABEL_KEYS.forEach((k) => { data[k] = labelList(data[k]); });
-      this._form.hass = this._hass;
+      LABEL_KEYS.forEach((key) => { data[key] = labelList(data[key]); });
       this._form.data = data;
-      this._form.schema = this._schema();
     }
 
-    _changed(ev) {
+    _valueChanged(ev) {
       ev.stopPropagation();
-      const value = Object.assign({}, ev.detail.value);
-      const config = { type: (this._config && this._config.type) || 'custom:' + CARD };
-      Object.keys(value).forEach((k) => {
-        if (!(k in DEFAULTS)) return;
-        const v = value[k];
-        if (v === '' || v === null || v === undefined) return;
-        if (JSON.stringify(v) === JSON.stringify(DEFAULTS[k])) return;
-        config[k] = v;
-      });
-      this._config = config;
-      this.dispatchEvent(new CustomEvent('config-changed', { bubbles: true, composed: true, detail: { config: config } }));
+      this._config = mergeEditorValue(this._config, ev.detail && ev.detail.value);
+      this.dispatchEvent(new CustomEvent('config-changed', { bubbles: true, composed: true, detail: { config: this._config } }));
     }
   }
 
@@ -904,7 +1507,7 @@
     if (!customElements.get(CARD)) customElements.define(CARD, LueftenCard);
     if (!customElements.get(EDITOR)) customElements.define(EDITOR, LueftenCardEditor);
     window.customCards = window.customCards || [];
-    if (!window.customCards.some((c) => c.type === CARD)) {
+    if (!window.customCards.some((card) => card.type === CARD)) {
       window.customCards.push({
         type: CARD,
         name: 'Lüften Card',
@@ -916,7 +1519,8 @@
     console.info('%c LÜFTEN-CARD %c ' + VERSION + ' ', 'background:#4aa3e8;color:#fff;font-weight:700', '');
   }
 
+  // For the tests in Node.js.
   if (typeof module === 'object' && module.exports) {
-    module.exports = { buildHtml: buildHtml, DEFAULTS: DEFAULTS, TEXT: TEXT, absolute: absolute, VERSION: VERSION };
+    module.exports = { buildHtml: buildHtml, buildModel: buildModel, mergeEditorValue: mergeEditorValue, absoluteHumidity: absoluteHumidity, DEFAULTS: DEFAULTS, TEXT: TEXT, VERSION: VERSION };
   }
 })();

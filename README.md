@@ -171,6 +171,14 @@ trägt jede Kachel den Gerätenamen.
 
 Dashboard → **Bearbeiten** → **Karte hinzufügen** → **Lüften Card**. Am
 besten wirkt sie allein in einer Ansicht vom Typ **Panel (einzelne Karte)**.
+Auf Tablets und in kleinen Fenstern rückt sie von selbst enger zusammen.
+
+**Kompakte Ansicht:** Im Karten-Editor **Kompakte Ansicht (nur das Haus)**
+einschalten. Dann zeigt die Karte nur eine Kopfzeile, bei Bedarf die Zeile
+„Fenster schließen“ und das Haus mit kleinen Kacheln. So passt sie auch in
+eine Ansicht mit Abschnitten: Sie nimmt dort die Breite eines Abschnitts ein.
+
+<img src="https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-kompakt.png" alt="Lüften Card, kompakte Ansicht" width="380">
 
 Grenzen, Label und Mindestabstand stehen im Karten-Editor. Der Mindestabstand
 kann auch aus einem Helfer vom Typ Zahl (`input_number`) kommen; dieser Helfer
@@ -201,6 +209,19 @@ braucht keinen Bereich.
   alle 5 Minuten den Wert von vor einer Stunde aus dem Verlauf (Recorder).
 - **Lüftersymbol:** ein elektrischer Lüfter läuft; ab 30 Minuten orange.
 - **Entfeuchtersymbol:** ein Luftentfeuchter trocknet.
+- **Tropfen-Thermometer am Wandsensor:** die Wand ist weniger als 3 K wärmer
+  als der Taupunkt der Raumluft (Zahl = Abstand); rot heißt, die Wand liegt
+  darunter, Tauwasser ist möglich. Die Raumluft kommt von den anderen
+  Feuchtesensoren im selben Bereich (der höchste Taupunkt zählt); gibt es dort
+  keinen, rechnet die Karte mit dem Wandsensor selbst.
+- **„seit 5 h > 70 %“:** der Raum liegt seit mindestens 3 Stunden über
+  seiner Grenze, ein Zeichen für dauerhafte Feuchte statt kurzer Spitze (z. B.
+  Duschen). Ab 24 Stunden steht die Dauer in Tagen („seit 2 Tagen“). Die Karte
+  holt dafür höchstens alle 15 Minuten die Stundenmittel der letzten 7 Tage und
+  davor die Tagesmittel bis 90 Tage zurück aus der Langzeitstatistik; der
+  Sensor braucht dafür eine `state_class` (bei Feuchtesensoren fast immer
+  gesetzt). In der kompakten Ansicht steht stattdessen eine Sanduhr mit der
+  Dauer („5 h“, „2 T“).
 
 Tippen auf eine Kachel, eine Zeile der Rangliste oder die Außenreferenz öffnet
 den Verlauf des Feuchtesensors.
@@ -212,6 +233,7 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | Schlüssel | Vorgabe |
 |---|---|
 | `title` | `Lüften` |
+| `compact` | `false` (`true` = kompakte Ansicht, nur das Haus) |
 | `labels_room` | `raumklima`, `room_climate` |
 | `labels_basement` | `kellerklima`, `basement_climate` |
 | `labels_bathroom` | `badklima`, `bathroom_climate` |
@@ -231,6 +253,8 @@ Alles lässt sich im Editor einstellen. Wer YAML schreibt:
 | `trend_threshold` | 3 (Punkte pro Stunde für den Trendpfeil, 0 = aus) |
 | `cool_below` | 16 (°C, „kühlt aus“ nach der Lüftdauer, 0 = aus) |
 | `warmer_outside_above` | 3 (°C, Sommerhinweis, 0 = aus) |
+| `dew_point_margin` | 3 (K, Taupunkt-Hinweis am Wandsensor, 0 = aus) |
+| `humid_hours` | 3 (Stunden, „seit … h über der Grenze“, 0 = aus) |
 
 Sprachen: Deutsch und Englisch, andere Sprachen fallen auf Englisch zurück.
 Weitere Sprachen gern als Pull Request von Muttersprachlern; die Texte stehen
@@ -403,7 +427,15 @@ each tile carries the device name.
 <img src="https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-smartphone.png" alt="Lüften Card on a smartphone, light theme" width="260" align="right">
 
 Dashboard → **Edit** → **Add card** → **Lüften Card**. It looks best on its
-own in a view of type **Panel (single card)**.
+own in a view of type **Panel (single card)**. On tablets and in small windows
+it switches to a denser layout by itself.
+
+**Compact view:** switch on **Compact view (house only)** in the card editor.
+The card then shows only a header line, the “Close windows” line when needed,
+and the house with small tiles. That way it also fits into a view with
+sections, where it takes the width of one section.
+
+<img src="https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-kompakt.png" alt="Lüften Card, compact view" width="380">
 
 Limits, labels and the minimum difference are set in the card editor. The
 minimum difference can also come from a helper of type Number
@@ -435,6 +467,18 @@ minimum difference can also come from a helper of type Number
   hour ago from the history (recorder), at most every 5 minutes.
 - **Fan icon:** an electric fan is running; orange after 30 minutes.
 - **Dehumidifier icon:** a dehumidifier is drying.
+- **Drop thermometer on a wall sensor:** the wall is less than 3 K warmer than
+  the dew point of the room air (number = difference); red means the wall is
+  below it, condensation is possible. The room air comes from the other
+  humidity sensors in the same area (the highest dew point counts); if there
+  is none, the card uses the wall sensor itself.
+- **“5 h > 70%”:** the room has been above its limit for at least 3 hours,
+  a sign of lasting humidity rather than a short peak (e.g. a shower). From 24
+  hours on the duration is shown in days (“2 days”). For this the card fetches
+  the hourly means of the last 7 days and, before that, the daily means up to
+  90 days back from the long-term statistics, at most every 15 minutes; the
+  sensor needs a `state_class` (almost always set for humidity sensors). The
+  compact view shows an hourglass with the duration instead (“5 h”, “2 d”).
 
 Tapping a tile, a row of the ranking or the outdoor reference opens the
 history of the humidity sensor.
@@ -446,6 +490,7 @@ Everything can be set in the editor. For those who write YAML:
 | Key | Default |
 |---|---|
 | `title` | `Lüften` |
+| `compact` | `false` (`true` = compact view, house only) |
 | `labels_room` | `raumklima`, `room_climate` |
 | `labels_basement` | `kellerklima`, `basement_climate` |
 | `labels_bathroom` | `badklima`, `bathroom_climate` |
@@ -465,6 +510,8 @@ Everything can be set in the editor. For those who write YAML:
 | `trend_threshold` | 3 (points per hour for the trend arrow, 0 = off) |
 | `cool_below` | 16 (°C, “cooling down” after the airing time, 0 = off) |
 | `warmer_outside_above` | 3 (°C, summer note, 0 = off) |
+| `dew_point_margin` | 3 (K, dew point note on wall sensors, 0 = off) |
+| `humid_hours` | 3 (hours, “… h above the limit”, 0 = off) |
 
 Languages: German and English; other languages fall back to English.
 More languages are welcome as a pull request from native speakers; the texts
@@ -476,8 +523,8 @@ are in `TEXT` and `EDITOR_TEXT` in `dist/lueften-card.js`.
 `node test/test.js` prüft die Karte mit erfundenen Beispieldaten (de, en, fr).
 `test/vorschau.html` zeigt sie im Browser (über einen lokalen Webserver
 öffnen), `test/vorschau.html?haus` mit dem Beispielhaus der Vorschaubilder in
-`docs/`, `?haus-hell` dasselbe im hellen Theme, `?neu` mit Wetter-Entität und
-laufender Heizung bei offenem Fenster.
+`docs/`, `?haus-hell` dasselbe im hellen Theme, `?haus-kompakt` die kompakte
+Ansicht, `?neu` mit Wetter-Entität und laufender Heizung bei offenem Fenster.
 <!-- ha-marketplace:exclude-end -->
 
 ## Lizenz

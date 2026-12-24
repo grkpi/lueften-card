@@ -1,10 +1,10 @@
-// Beispielhaus fuer die Vorschaubilder im README. Aufbau nach einem echten
-// Haus, Namen der Kinder ersetzt, Messwerte erfunden.
+// Sample house for the preview images in the README. Layout of a real house,
+// names of the children replaced, readings invented.
 (function () {
-  // Etage, Bereich, Geraet, Label, rel. Feuchte, Temperatur, Fenster offen seit (min)
-  var RAEUME = [
+  // Floor, area, device, label, relative humidity, temperature, window open for (min)
+  var ROOMS = [
     ['dg', 'Dachgeschoss', 'Panel DG', 'raumklima', 62, 19, null],
-    ['dg', 'Dachgeschoss', 'Sensor DG Wand', 'wandklima', 71, 16, null],
+    ['dg', 'Dachgeschoss', 'Sensor DG Wand', 'wandklima', 71, 14, null],
     ['dg', 'Spitzboden', 'Spitzboden', 'raumklima', 66, 14, null],
     ['og', 'Bad OG', 'Bad OG', 'badklima', 78, 20, 24],
     ['og', 'Kind 1', 'Kind 1', 'raumklima', 64, 17, null],
@@ -18,14 +18,14 @@
     ['ug', 'Keller-Kino', 'Keller-Kino', 'kellerklima', 63, 18, null],
     ['ug', 'Keller-Wäsche', 'Keller-Wäsche', 'kellerklima', 68, 18, null]
   ];
-  var ETAGEN = { dg: ['Dach', 3], og: ['Obergeschoss', 2], eg: ['Erdgeschoss', 1], ug: ['Keller', 0] };
+  var FLOORS = { dg: ['Dach', 3], og: ['Obergeschoss', 2], eg: ['Erdgeschoss', 1], ug: ['Keller', 0] };
 
-  function haus(lang, now) {
+  function sampleHouse(lang, now) {
     now = now || Date.now();
     var h = { locale: { language: lang }, states: {}, entities: {}, devices: {}, areas: {}, floors: {} };
-    Object.keys(ETAGEN).forEach(function (f) { h.floors[f] = { name: ETAGEN[f][0], level: ETAGEN[f][1] }; });
+    Object.keys(FLOORS).forEach(function (f) { h.floors[f] = { name: FLOORS[f][0], level: FLOORS[f][1] }; });
     var areaId = function (name) { return name.toLowerCase().replace(/[^a-z0-9]+/g, '_'); };
-    RAEUME.forEach(function (r, i) {
+    ROOMS.forEach(function (r, i) {
       var a = areaId(r[1]);
       h.areas[a] = { name: r[1], floor_id: r[0] };
       var d = 'd' + i;
@@ -39,16 +39,16 @@
         h.entities['binary_sensor.fenster_' + i] = { area_id: a, labels: ['open2outside'] };
       }
     });
-    // Badluefter: im Bad OG seit 12 min, im Bad EG seit 41 min (orange)
+    // Bathroom fans: Bad OG for 12 min, Bad EG for 41 min (orange)
     [['bad_og', 12], ['bad_eg', 41]].forEach(function (f) {
       var k = 'fan.luefter_' + f[0];
       h.states[k] = { state: 'on', last_changed: new Date(now - f[1] * 60000).toISOString(), attributes: {} };
       h.entities[k] = { area_id: f[0], labels: ['luefter'] };
     });
-    // Kind 2: Fenster offen, Thermostat heizt (Heizkoerpersymbol)
+    // Kind 2: window open, thermostat heating (radiator icon)
     h.states['climate.kind_2'] = { state: 'heat', attributes: { hvac_action: 'heating' } };
     h.entities['climate.kind_2'] = { area_id: 'kind_2', labels: [] };
-    // Keller-Waesche: Luftentfeuchter an einer Schaltsteckdose
+    // Keller-Wäsche: dehumidifier on a smart plug
     h.states['switch.entfeuchter'] = { state: 'on', last_changed: new Date(now - 150 * 60000).toISOString(), attributes: {} };
     h.entities['switch.entfeuchter'] = { area_id: 'keller_w_sche', labels: ['entfeuchter'] };
     h.areas.garten = { name: 'Garten' };
@@ -59,6 +59,6 @@
     h.entities['sensor.aussen_t'] = { device_id: 'aussen', labels: [] };
     return h;
   }
-  if (typeof module === 'object' && module.exports) module.exports = haus;
-  else window.haus = haus;
+  if (typeof module === 'object' && module.exports) module.exports = sampleHouse;
+  else window.sampleHouse = sampleHouse;
 })();
