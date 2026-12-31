@@ -13,8 +13,20 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
 const html = card.buildHtml(sampleData('de', now), { min_difference_entity: 'input_number.luften_mindestabstand' }, now);
 const htmlText = text(html);
 ok(htmlText.includes('Lüften'), 'title');
-ok(htmlText.includes('Räume jetzt lüften'), 'plural de');
-ok(htmlText.includes('Davon 1 dringend'), 'urgent rooms counted');
+// The big number counts what is left to do; rooms with an open window are airing already
+const hero = (h) => text(h.slice(h.indexOf('<div class="hero '), h.indexOf('<div class="caps', h.indexOf('<div class="hero '))));
+const withClosed = (language, ...ids) => { const h = sampleData(language, now); ids.forEach((id) => { h.states[id].state = id.startsWith('cover') ? 'closed' : 'off'; }); return h; };
+const allClosed = (home) => { const h = JSON.parse(JSON.stringify(home)); h.states['cover.dachfenster'].state = 'closed'; h.states['binary_sensor.fenster_kinder'].state = 'off'; return h; };
+const bathCover = 'cover.dachfenster', childContact = 'binary_sensor.fenster_kinder';
+ok(/^2 Räume lüften gerade Kein weiterer Raum muss jetzt gelüftet werden\. /.test(hero(html)) && html.includes('class="hero ok"'), 'both rooms airing: nothing else to do');
+ok(!htmlText.includes('Davon 1 dringend') && /2\. Kinderzimmer/.test(htmlText), 'both rooms airing: not urgent, the ranking stays');
+const bathToAir = card.buildHtml(withClosed('de', bathCover), {}, now);
+ok(/^1 Raum jetzt lüften Davon 1 dringend\. 1 weiterer lüftet schon\. Draußen/.test(hero(bathToAir)) && bathToAir.includes('class="hero urgent"'), 'one to air, one airing');
+const childToAir = card.buildHtml(withClosed('de', childContact), {}, now);
+ok(/^1 Raum jetzt lüften 1 weiterer lüftet schon\. Draußen/.test(hero(childToAir)) && childToAir.includes('class="hero warn"'), 'an urgent room that is airing does not make the header urgent');
+ok(/^2 Räume jetzt lüften Davon 1 dringend\. Draußen/.test(hero(card.buildHtml(withClosed('de', bathCover, childContact), {}, now))), 'all windows closed: both counted');
+ok(/^1 room to air out now 1 of them urgent\. 1 more already airing\. /.test(hero(card.buildHtml(withClosed('en', bathCover), {}, now))), 'en: one to air, one airing');
+ok(/^2 rooms to air out now /.test(hero(card.buildHtml(withClosed('en', bathCover, childContact), {}, now))), 'plural en');
 ok(/1\. Bad OG/.test(htmlText), 'ranking: bathroom first');
 ok(htmlText.includes('24 min'), 'roof window duration');
 ok(htmlText.includes('4 min'), 'child\'s window duration');
@@ -58,9 +70,9 @@ relayHome.entities['light.luefter_keller'].labels = ['lufter'];
 ok(/5 min<ha-icon icon="mdi:fan">/.test(tile(card.buildHtml(relayHome, {}, now), 'Keller')), 'light with entity label counts');
 
 const english = text(card.buildHtml(sampleData('en-GB', now), {}, now));
-ok(english.includes('rooms to air out now') && english.includes('Biggest effect first'), 'texts en');
+ok(english.includes('rooms are airing now') && english.includes('Biggest effect first'), 'texts en');
 const french = text(card.buildHtml(sampleData('fr', now), {}, now));
-ok(french.includes('rooms to air out now'), 'fr falls back to en');
+ok(french.includes('rooms are airing now'), 'fr falls back to en');
 ok(/1,0 g\/m³/.test(french), 'number format fr');
 
 // Label names: a renamed label is found by its name
@@ -89,13 +101,23 @@ const calm = text(card.buildHtml(sampleData('de', now), { limit_room: 90, limit_
 ok(calm.includes('Alles gut') && calm.includes('Kein Raum ist zu feucht'), 'all good');
 
 // Graded header text
-const slightlyDrier = text(card.buildHtml(sampleData('de', now), { clearly_drier_above: 9 }, now));
+const slightlyDrier = text(card.buildHtml(withClosed('de', bathCover), { clearly_drier_above: 9 }, now));
 ok(slightlyDrier.includes('etwas trockener'), 'slightly drier');
-ok(htmlText.includes('deutlich trockener'), 'clearly drier');
+ok(text(bathToAir).includes('deutlich trockener'), 'clearly drier');
 
 // Labels as comma separated text (YAML) instead of a list
 ok(text(card.buildHtml(sampleData('de', now), { labels_bathroom: 'xyz, BADKLIMA' }, now)).includes('Bad OG'), 'labels as text');
 
+// Humidity after airing: outside air (absolute) warmed to room temperature
+const rankingHtml = card.buildHtml(sampleData('de', now), {}, now);
+const afterModel = card.buildModel(sampleData('de', now), {}, now);
+afterModel.ranking.forEach((room) => {
+  const check = card.absoluteHumidity(room.temperature.celsius, room.humidityAfter);
+  ok(Math.abs(check - afterModel.outdoor.absolute) < 1e-9 && room.humidityAfter < room.humidity, 'after airing: as much water as outside, ' + room.name);
+});
+ok(/class="gain s3" title="[^"]+">\d+ % → bis \d+ %</.test(rankingHtml), 'ranking: relative humidity now and after airing');
+ok(/ g\/m³ \([−-]\d+,\d möglich\)/.test(text(rankingHtml)), 'ranking: possible drop in g/m³');
+ok(/class="gain s3" title="[^"]+">\d+% → min\. \d+%</.test(card.buildHtml(sampleData('en', now), {}, now)), 'after airing en');
 // Magnus: 20 °C, 50 % -> about 8.6 g/m³
 ok(Math.abs(card.absoluteHumidity(20, 50) - 8.6) < 0.1, 'Magnus formula');
 
@@ -152,6 +174,60 @@ ok(!trendOff.includes('class="trend"') && !text(trendOff).includes('letzten 60 M
 ok(!card.buildHtml(sampleData('de', now), { trend_threshold: 8 }, now, null, past).includes('class="trend"'), 'threshold 8: no arrow');
 ok(text(card.buildHtml(sampleData('en', now), {}, now, null, past)).includes('risen or fallen by at least 3 points'), 'rules text trend en');
 
+// Cooker hood: a threshold helper (binary_sensor) says whether the fan is running
+const hoodHome = sampleData('de', now);
+hoodHome.devices.hood = { area_id: 'keller', labels: [], name: 'Dunstabzug' };
+hoodHome.states['switch.hood'] = { state: 'on', last_changed: new Date(now - 50 * 60000).toISOString(), attributes: {} };
+hoodHome.entities['switch.hood'] = { device_id: 'hood', labels: [] };
+hoodHome.states['binary_sensor.hood_fan'] = { state: 'on', last_changed: new Date(now - 6 * 60000).toISOString(), attributes: {} };
+hoodHome.entities['binary_sensor.hood_fan'] = { device_id: 'hood', labels: ['lufter'] };
+const hoodTile = () => tile(card.buildHtml(hoodHome, {}, now), 'Keller');
+ok(/6 min<ha-icon icon="mdi:fan">/.test(hoodTile()), 'binary_sensor with fan label: runtime of the helper, not of the switch');
+ok(!/mdi:window-open/.test(hoodTile()), 'binary_sensor with fan label is not a window');
+ok(card.buildModel(hoodHome, {}, now).watched.includes('binary_sensor.hood_fan'), 'watched: fan helper');
+hoodHome.states['binary_sensor.hood_fan'].state = 'off';
+ok(!/mdi:fan/.test(hoodTile()), 'only the light of the hood is on: no fan');
+hoodHome.states['binary_sensor.hood_fan'].state = 'on';
+hoodHome.entities['binary_sensor.hood_fan'] = { labels: ['lufter'], area_id: 'keller' };
+ok(/6 min<ha-icon icon="mdi:fan">/.test(hoodTile()), 'fan helper without device: area of the entity');
+hoodHome.entities['binary_sensor.hood_fan'] = { device_id: 'hood', labels: [] };
+hoodHome.entities['switch.hood'] = { device_id: 'hood', labels: [], entity_category: 'config' };
+hoodHome.devices.hood.labels = ['lufter'];
+ok(!/mdi:fan/.test(hoodTile()), 'binary_sensor with the label only on the device does not count');
+
+// Hardly drier outside, or more humid: airing is pointless. Limit: half the minimum difference
+const pointless = /note pointless|class="shut"/;
+const mildHome = sampleData('de', now);
+const cellarAt = (difference, config) => {
+  const outside = card.buildModel(mildHome, {}, now).outdoor.absolute;
+  const cellar = card.buildModel(mildHome, {}, now).rooms.find((room) => room.name === 'Keller');
+  mildHome.states['sensor.keller_h'].state = String(cellar.humidity * (outside + difference) / cellar.absolute);
+  return card.buildHtml(mildHome, config || {}, now);
+};
+ok(/class="note pointless">Lüften bringt nichts</.test(tile(cellarAt(-0.3), 'Keller')) && /class="shut"/.test(tile(cellarAt(-0.3), 'Keller')), 'more humid outside: note and icon in the tile');
+ok(pointless.test(tile(cellarAt(0.45), 'Keller')), 'less than half the minimum difference: note');
+ok(!pointless.test(tile(cellarAt(0.55), 'Keller')), 'more than half the minimum difference: no note');
+ok(pointless.test(tile(cellarAt(0.55, { min_difference: 2 }), 'Keller')), 'the limit follows the minimum difference');
+ok(text(cellarAt(0.55, { min_difference: 2 })).includes('nicht einmal 1,0 g/m³'), 'rules text names half the minimum difference');
+ok((cellarAt(0.1).match(/class="note pointless"/g) || []).length === 1, 'only this room gets the note');
+ok(/class="shut"/.test(card.buildHtml(mildHome, { compact: true }, now)), 'compact view: icon');
+const childAt = (difference) => {
+  const home = sampleData('de', now);
+  const model = card.buildModel(home, {}, now);
+  const child = model.rooms.find((room) => room.name === 'Kinderzimmer');
+  home.states['sensor.kinder_h'].state = String(child.humidity * (model.outdoor.absolute + difference) / child.absolute);
+  return tile(card.buildHtml(home, {}, now), 'Kinderzimmer');
+};
+ok(/Schließen: draußen feuchter/.test(childAt(-0.3)) && !pointless.test(childAt(-0.3)), 'window open, more humid outside: only the request to close it');
+ok(!/Schließen/.test(childAt(0.2)) && !pointless.test(childAt(0.2)), 'window open, nearly aired out: neither note nor request to close');
+const muggyHome = sampleData('de', now);
+Object.keys(muggyHome.states).filter((id) => /_h$/.test(id) && id !== 'sensor.out_h').forEach((id) => { muggyHome.states[id].state = '20'; });
+const muggyHtml = card.buildHtml(muggyHome, {}, now);
+ok(muggyHtml.includes('Lüften bringt gerade nichts') && !pointless.test(muggyHtml), 'pointless in all rooms: said once');
+ok(/class="shut"/.test(card.buildHtml(muggyHome, { compact: true }, now)), 'compact view has no text, so the icons stay');
+muggyHome.states['sensor.out_h'].state = 'unavailable';
+ok(!/note pointless|class="shut"|bringt gerade nichts/.test(card.buildHtml(muggyHome, {}, now)), 'no outdoor value, no note');
+
 // Dehumidifier on a smart plug (label on the device, one output)
 const plugHome = sampleData('de', now);
 plugHome.states['switch.entfeuchter'] = { state: 'on', last_changed: new Date(now - 90 * 60000).toISOString(), attributes: {} };
@@ -177,16 +253,34 @@ ok(/mdi:air-humidifier/.test(tile(card.buildHtml(humidifierHome, {}, now), 'Kell
 ok(!card.buildHtml(humidifierHome, { labels_dehumidifier: [] }, now).includes('mdi:air-humidifier'), 'no dehumidifier label, no icon');
 
 // Airing time by outdoor temperature (example: 6 °C outside -> 10 min)
-ok(htmlText.includes('10 Minuten Stoßlüften') && htmlText.includes('ab 10 Minuten wird es orange (je nach Außentemperatur)'), 'airing time automatic: 6 °C -> 10 min');
+ok(text(bathToAir).includes('10 Minuten Stoßlüften') && htmlText.includes('ab 10 Minuten wird es orange (je nach Außentemperatur)'), 'airing time automatic: 6 °C -> 10 min');
 const coldHome = sampleData('de', now); coldHome.states['sensor.out_t'].state = '-3';
 const coldHtml = card.buildHtml(coldHome, {}, now);
-ok(text(coldHtml).includes('5 Minuten Stoßlüften') && /class="win">4 min/.test(tile(coldHtml, 'Kinderzimmer')) && /class="win long">24 min/.test(tile(coldHtml, 'Bad OG')), 'frost: 5 min');
+ok(text(card.buildHtml(allClosed(coldHome), {}, now)).includes('5 Minuten Stoßlüften') && /class="win">4 min/.test(tile(coldHtml, 'Kinderzimmer')) && /class="win long">24 min/.test(tile(coldHtml, 'Bad OG')), 'frost: 5 min');
 const warmHome = sampleData('de', now); warmHome.states['sensor.out_t'].state = '18'; warmHome.states['sensor.out_h'].state = '40';
 const warmHtml = card.buildHtml(warmHome, {}, now);
-ok(text(warmHtml).includes('25 Minuten Stoßlüften') && /class="win">24 min/.test(tile(warmHtml, 'Bad OG')), 'summer: 25 min, 24 min not orange yet');
-const fixedTime = text(card.buildHtml(coldHome, { airing_enough_minutes: 12 }, now));
+ok(text(card.buildHtml(allClosed(warmHome), {}, now)).includes('25 Minuten Stoßlüften') && /class="win">24 min/.test(tile(warmHtml, 'Bad OG')), 'summer: 25 min, 24 min not orange yet');
+const fixedTime = text(card.buildHtml(allClosed(coldHome), { airing_enough_minutes: 12 }, now));
 ok(fixedTime.includes('12 Minuten Stoßlüften') && !fixedTime.includes('je nach Außentemperatur'), 'fixed airing time takes precedence');
-ok(text(card.buildHtml(sampleData('en', now), {}, now)).includes('10 minutes with the windows wide open'), 'airing time en');
+ok(text(card.buildHtml(withClosed('en', bathCover), {}, now)).includes('10 minutes with the windows wide open'), 'airing time en');
+
+// Still urgent after the airing time: orange only after twice the time
+const showerHome = (minutes, humidity) => {
+  const home = sampleData('de', now);
+  home.states['cover.dachfenster'].last_changed = new Date(now - minutes * 60000).toISOString();
+  home.states['sensor.bad_h'].state = String(humidity);
+  return home;
+};
+const bathWindow = (minutes, humidity, config) => (/class="win( long| close)?">\d+ min<ha-icon icon="mdi:window/.exec(tile(card.buildHtml(showerHome(minutes, humidity), config || {}, now), 'Bad OG')) || [])[1];
+ok(bathWindow(9, 88) === undefined && bathWindow(10, 88) === undefined && bathWindow(19, 88) === undefined && bathWindow(20, 88) === ' long', 'urgent: orange from 20 instead of 10 min');
+ok(bathWindow(9, 74) === undefined && bathWindow(10, 74) === ' long', 'too humid, but not urgent: orange from 10 min');
+ok(bathWindow(12, 88, { longer_if_urgent: false }) === ' long', 'longer_if_urgent false = off');
+ok(bathWindow(12, 88, { airing_enough_minutes: 10 }) === ' long', 'a fixed airing time is not doubled');
+const coldShower = showerHome(12, 88); coldShower.states['sensor.bad_t'].state = '15';
+ok(/win close">12 min/.test(tile(card.buildHtml(coldShower, {}, now), 'Bad OG')), 'urgent, but cooling down: red after the normal airing time');
+ok(htmlText.includes('in einem dringenden Raum erst ab 20.') && !text(card.buildHtml(sampleData('de', now), { longer_if_urgent: false }, now)).includes('in einem dringenden Raum'), 'rules text twice the airing time');
+ok(text(card.buildHtml(sampleData('en', now), {}, now)).includes('in an urgent room only after 20.'), 'rules text twice the airing time en');
+ok(card.mergeEditorValue({}, { longer_if_urgent: false }).longer_if_urgent === false && !('longer_if_urgent' in card.mergeEditorValue({}, { longer_if_urgent: true })), 'editor: switch off is saved, on is the default');
 
 // Room cools down: window open longer than the airing time and below 16 °C
 const coolingHome = sampleData('de', now);
@@ -231,18 +325,138 @@ wallHome.devices.d11 = { area_id: 'bad', labels: ['wandklima'], name: 'Sensor Ba
 const wallHtml = card.buildHtml(wallHome, {}, now);
 ok(!wallHtml.includes('closepanel') && !/kühlt aus/.test(tile(wallHtml, 'Sensor Bad Wand')), 'wall sensor at 15 °C with open window: not cooling down');
 
+// Title and house can be switched off
+const untitled = card.buildHtml(sampleData('de', now), { show_title: false, show_subtitle: false, title: 'Mein Haus' }, now);
+ok(html.includes('class="title"') && !untitled.includes('class="title"') && !untitled.includes('class="subtitle"') && untitled.includes('head untitled') && !untitled.includes('Mein Haus'), 'title: on by default, title and subtitle can both be hidden');
+ok(untitled.includes('class="outside"'), 'title off: the outdoor reference stays');
+const untitledCompact = card.buildHtml(sampleData('de', now), { compact: true, show_title: false, title: 'Mein Haus' }, now);
+ok(!untitledCompact.includes('Mein Haus') && untitledCompact.includes('class="cpill'), 'compact: title off, the pill stays');
+ok(card.mergeEditorValue({}, { show_title: false }).show_title === false && !('show_title' in card.mergeEditorValue({}, { show_title: true })), 'editor: title off is saved, on is the default');
+const noSubtitle = card.buildHtml(sampleData('de', now), { show_subtitle: false, title: 'Mein Haus' }, now);
+ok(html.includes('class="subtitle"') && noSubtitle.includes('Mein Haus') && !noSubtitle.includes('class="subtitle"'), 'subtitle: on by default, show_subtitle false hides only the subtitle');
+const onlySubtitle = card.buildHtml(sampleData('de', now), { show_title: false, subtitle: 'Fenster <auf>?' }, now);
+ok(onlySubtitle.includes('class="subtitle">Fenster &lt;auf&gt;?<') && !onlySubtitle.includes('class="title"') && !onlySubtitle.includes('untitled') && !onlySubtitle.includes('Welche Zimmer'), 'subtitle: own text, escaped, also without the title');
+ok(html.includes('Welche Zimmer') && card.buildHtml(sampleData('de', now), { subtitle: '' }, now) === card.buildHtml(sampleData('de', now), {}, now), 'subtitle: empty means automatic');
+ok(card.mergeEditorValue({}, { subtitle: 'Hallo' }).subtitle === 'Hallo' && !('subtitle' in card.mergeEditorValue({ subtitle: 'Hallo' }, { subtitle: '' })), 'editor: own subtitle is saved, an empty one is removed');
+ok(card.mergeEditorValue({}, { show_subtitle: false }).show_subtitle === false && !('show_subtitle' in card.mergeEditorValue({}, { show_subtitle: true })), 'editor: subtitle off is saved, on is the default');
+const lookSection = (lang) => card.editorSchema(card.EDITOR_TEXT[lang])[0];
+['de', 'en'].forEach((lang) => ok(lookSection(lang).name === 'sec_look' && lookSection(lang).expanded === true && lookSection(lang).flatten === true && card.editorSchema(card.EDITOR_TEXT[lang]).slice(1).every((entry) => entry.expanded === false), 'editor: the look comes first and is the only open section (' + lang + ')'));
+['de', 'en'].forEach((lang) => ok(lookSection(lang).schema.some((entry) => entry.name === 'show_subtitle') && card.EDITOR_TEXT[lang].show_subtitle, 'editor: switch for the subtitle (' + lang + ')'));
+const withHouse = (house, extra) => card.buildHtml(sampleData('de', now), Object.assign({ house: house }, extra), now);
+ok(html.includes('class="roof"') && html.includes('class="frame roofed outlined"'), 'house: roof and walls by default');
+ok(withHouse('roof').includes('class="roof"') && withHouse('roof').includes('class="frame roofed"') && !withHouse('roof').includes('outlined'), 'house: roof only, without walls');
+ok(!withHouse('none').includes('class="roof"') && withHouse('none').includes('class="frame"'), 'house: none hides roof and walls');
+ok(withHouse('castle') === withHouse('full'), 'house: unknown value counts as the default');
+ok(card.mergeEditorValue({}, { house: 'roof' }).house === 'roof' && card.mergeEditorValue({}, { house: 'full' }).house === 'full' && !('house' in card.mergeEditorValue({}, { house: 'auto' })), 'editor: roof only and roof and walls are saved, automatic is the default');
+['de', 'en'].forEach((lang) => {
+  const field = lookSection(lang).schema.find((entry) => entry.name === 'house');
+  ok(field.selector.select.options.length === 4 && field.selector.select.options.every((option) => option.label), 'editor: all house options have a label (' + lang + ')');
+});
+
+// Automatic: a house has several floors, a flat one or none, or there is just one room
+const homeWith = (areaIds, floorId) => {
+  const home = sampleData('de', now);
+  Object.values(home.areas).forEach((area) => { area.floor_id = floorId || null; });
+  const drop = (entry, areaId) => { if (areaId && !areaIds.includes(areaId) && areaId !== 'garten') entry.labels = []; };
+  Object.values(home.devices).forEach((device) => drop(device, device.area_id));
+  Object.values(home.entities).forEach((entity) => drop(entity, entity.area_id || (home.devices[entity.device_id] || {}).area_id));
+  return home;
+};
+const flatHome = homeWith(['kinder', 'bad', 'wohn', 'kueche']);
+const flat = card.buildHtml(flatHome, {}, now);
+ok(card.buildModel(flatHome, {}, now).rooms.length === 4, 'flat: four rooms in the sample');
+ok(flat.includes('class="frame outlined walls unnamed"') && !flat.includes('class="roof"'), 'flat: walls without a roof');
+ok(flat.includes('Die Räume') && !flat.includes('Querschnitt') && !flat.includes('Ohne Etage'), 'flat: heading without a house, no floor name');
+ok(flat.includes('panel ranking') && flat.includes('Welche Zimmer haben eine zu hohe Luftfeuchtigkeit?') && !flat.includes('class="goal"'), 'flat: ranking and subtitle stay');
+const anyFloor = Object.keys(sampleData('de', now).floors)[0];
+const oneFloor = card.buildHtml(homeWith(['kinder', 'bad', 'wohn', 'kueche'], anyFloor), {}, now);
+ok(oneFloor === flat, 'flat: one floor looks the same as no floor');
+const bungalow = card.buildHtml(flatHome, { house: 'full' }, now);
+ok(bungalow.includes('class="roof"') && bungalow.includes('class="frame roofed outlined unnamed"') && bungalow.includes('Querschnitt'), 'bungalow: roof and heading from the setting');
+const oneRoomHome = homeWith(['bad']);
+const oneRoom = card.buildHtml(oneRoomHome, {}, now);
+ok(card.buildModel(oneRoomHome, {}, now).rooms.length === 1 && oneRoom.includes('class="frame unnamed"') && !oneRoom.includes('class="roof"'), 'one room: no frame');
+ok(!oneRoom.includes('panel ranking') && /class="goal">.*→ bis/.test(oneRoom), 'one room: no ranking, the tile shows what airing can achieve');
+ok(oneRoom.includes('Lohnt sich Lüften gerade?') && !oneRoom.includes('Die Räume') && !oneRoom.includes('Querschnitt'), 'one room: own subtitle, no heading');
+const flatCompact = card.buildHtml(flatHome, { compact: true }, now);
+ok(flatCompact.includes('frame outlined walls unnamed') && !flatCompact.includes('class="caps"') && !flatCompact.includes('class="roof"'), 'flat compact: walls, no floor name');
+const mixedHome = sampleData('de', now);
+mixedHome.areas.wohn.floor_id = null;
+ok(card.buildHtml(mixedHome, {}, now).includes('Ohne Etage'), 'house: a room without a floor is still pointed out');
+ok(html.includes('Querschnitt') && !html.includes('unnamed') && !html.includes('class="goal"'), 'house: unchanged with several floors');
+ok(card.buildHtml({ locale: { language: 'de' }, states: {}, entities: {}, devices: {}, areas: {}, floors: {} }, {}, now).includes('class="hint"'), 'no rooms: the hint still appears');
+
+// CO₂: limits and assignment to the rooms
+const co2Home = (value, device, area) => {
+  const h = sampleData('de', now);
+  h.states['sensor.co2'] = { state: String(value), attributes: { device_class: 'carbon_dioxide', unit_of_measurement: 'ppm' } };
+  h.entities['sensor.co2'] = { device_id: device || null, area_id: area || null, labels: [] };
+  return h;
+};
+const co2Rooms = (home, config) => card.buildModel(home, config || {}, now).rooms.filter((room) => room.co2);
+const co2Level = (value, config, area) => co2Rooms(co2Home(value, null, area || 'wohn'), config)[0].co2.level;
+ok(co2Rooms(sampleData('de', now)).length === 0, 'co2: no sensor, no value');
+ok(co2Rooms(co2Home(1450, null, 'wohn')).map((room) => room.name + room.co2.value).join() === 'Wohnzimmer1450', 'co2: sensor counts for its area without a label');
+ok([999, 1000, 1999, 2000].map((value) => co2Level(value)).join() === '0,2,2,3', 'co2: default limits 1000 and 2000 ppm');
+ok([700, 1200].map((value) => co2Level(value, { co2_above: 700, co2_urgent_above: 1200 })).join() === '2,3', 'co2: own limits');
+ok(co2Level(900) === 0 && co2Level(900, {}, 'kinder') === 2 && co2Level(799, {}, 'kinder') === 0, 'co2: with the window open, airing goes on down to 800 ppm');
+ok(co2Level(750, { co2_above: 700, co2_enough_below: 900 }, 'kinder') === 2 && co2Level(650, { co2_above: 700, co2_enough_below: 900 }, 'kinder') === 0, 'co2: the lower limit never exceeds the upper one');
+ok(co2Rooms(co2Home(3000, null, 'wohn'), { co2_above: 0 }).length === 0, 'co2: 0 switches it off');
+ok(co2Rooms(co2Home('unavailable', null, 'wohn')).length === 0 && co2Rooms(co2Home(3000, null, 'garten')).length === 0, 'co2: no value or area without a tile is ignored');
+ok(card.buildModel(co2Home('unavailable', null, 'wohn'), {}, now).watched.includes('sensor.co2'), 'co2: sensor is watched even without a value');
+const twoTiles = co2Home(1450, null, 'wohn');
+twoTiles.states = Object.assign({ 'sensor.wand_h': { state: '60', attributes: { device_class: 'humidity' } } }, twoTiles.states);
+twoTiles.entities['sensor.wand_h'] = { area_id: 'wohn', labels: ['wandklima'] };
+ok(co2Rooms(twoTiles).map((room) => room.id).join() === 'sensor.wohn_h', 'co2: room sensor before wall sensor');
+// CO₂ in the card: good value small, too much CO₂ is the big number and comes first
+const co2Html = (value, area, config) => card.buildHtml(co2Home(value, null, area), config || {}, now);
+const goodAir = co2Html(780, 'wohn');
+ok(/<div class="tval withco2">52<.*class="airq"[^>]*data-entity="sensor\.co2">780 ppm</.test(tile(goodAir, 'Wohnzimmer')), 'co2: good value next to the humidity');
+const besideHouse = (h) => text(h.slice(h.indexOf('class="hero'), h.indexOf('class="floors')).replace(/<details[^]*?<\/details>/g, ''));
+ok(besideHouse(goodAir) === besideHouse(html), 'co2: a good value changes neither header nor ranking');
+const badAir = co2Html(1450, 'wohn');
+ok(/^<div class="tname">Wohnzimmer<\/div>\s*<div class="tval">1450</.test(tile(badAir, 'Wohnzimmer')) && /52 % · 9,\d g\/m³ · 21 °C/.test(text(tile(badAir, 'Wohnzimmer')).replace(/\s+/g, ' ')), 'co2: big number, both humidities together below');
+ok(badAir.includes('class="tile s2 byco2" data-entity="sensor.co2"') && co2Html(2150, 'wohn').includes('class="tile s3 byco2"'), 'co2: colour by level, tap shows its history');
+ok(/1\. Wohnzimmer CO₂ 1450 → &lt; 800 .*2\. Bad OG/.test(text(badAir)) && badAir.includes('Blaue Marke = Wert draußen'), 'co2: first in the ranking, before humidity');
+ok(/^1 Raum jetzt lüften 2 weitere lüften schon\. Zu viel CO₂: Wohnzimmer\. 10 Minuten Stoßlüften helfen am meisten\. /.test(hero(badAir)), 'co2: named in the header, no word about drier air');
+ok(/Davon 1 dringend\./.test(hero(co2Html(2150, 'wohn'))), 'co2: urgent counted');
+ok(/Zu viel CO₂: Wohnzimmer\. Draußen ist die Luft deutlich trockener/.test(hero(card.buildHtml((() => { const h = co2Home(1450, null, 'wohn'); h.states[bathCover].state = 'closed'; return h; })(), {}, now))), 'co2: together with humidity in another room');
+const co2HumidOutside = (value, area) => { const h = co2Home(value, null, area); h.states['sensor.out_t'].state = '24'; h.states['sensor.out_h'].state = '90'; return h; };
+const co2Room = (home) => card.buildModel(home, {}, now).rooms.find((room) => room.co2);
+ok(co2Room(co2HumidOutside(1450, 'wohn')).isAiringPointless === false && co2Room(co2HumidOutside(780, 'wohn')).isAiringPointless === true, 'co2: comes before "airing won’t help"');
+ok(co2Room(co2HumidOutside(900, 'kinder')).isTooHumidOutside === false && co2Room(co2HumidOutside(700, 'kinder')).isTooHumidOutside === true, 'co2: close the window only below 800 ppm');
+ok(/Das geht vor, auch wenn es draußen feuchter ist\./.test(hero(card.buildHtml(co2HumidOutside(1450, 'wohn'), {}, now))), 'co2: header says that it comes first');
+const coolRoom = (value) => { const h = co2Home(value, null, 'bad'); h.states['sensor.bad_t'].state = '14'; return co2Room(h).isCoolingDown; };
+ok(coolRoom(1450) === false && coolRoom(700) === true, 'co2: comes before "cooling down"');
+const wallToo = co2HumidOutside(1450, 'wohn');
+wallToo.states['sensor.wand_h'] = { state: '60', attributes: { device_class: 'humidity' } };
+wallToo.states['sensor.wand_t'] = { state: '15', attributes: { device_class: 'temperature', unit_of_measurement: '°C' } };
+wallToo.entities['sensor.wand_h'] = wallToo.entities['sensor.wand_t'] = { area_id: 'wohn', labels: ['wandklima'] };
+ok(card.buildModel(wallToo, {}, now).rooms.filter((room) => room.area === 'wohn').every((room) => !room.isAiringPointless), 'co2: counts for all tiles of the area');
+const co2Compact = co2Html(1450, 'wohn', { compact: true });
+ok(/<div class="tval">1450<span class="ppm"> ppm/.test(co2Compact) && /<div class="small">52 %/.test(co2Compact) && !co2Html(780, 'wohn', { compact: true }).includes('780'), 'co2 compact: only too much CO₂, humidity below');
+ok(badAir.includes('dringend ab 2000 ppm') && !html.includes('CO₂'), 'co2: rules text only with a sensor');
+const co2English = card.buildHtml(Object.assign(co2Home(1450, null, 'wohn'), { locale: { language: 'en' } }), {}, now);
+ok(/CO₂ 1450 → &lt; 800/.test(text(co2English)) && /Too much CO₂: Wohnzimmer\. 10 minutes/.test(text(co2English)), 'co2 en');
+ok(!/undefined|NaN|Infinity/.test(badAir + co2English + co2Compact + co2Html(1450, 'kinder')), 'co2: no open placeholders');
+['de', 'en'].forEach((lang) => {
+  const flat = (fields) => fields.reduce((list, field) => list.concat(field, field.schema ? flat(field.schema) : []), []);
+  ok(flat(card.editorSchema(card.EDITOR_TEXT[lang])).every((field) => !field.name || card.EDITOR_TEXT[lang][field.name]), 'editor: every field has a label (' + lang + ')');
+});
+
 // Compact view
 const compactHtml = card.buildHtml(sampleData('de', now), { compact: true }, now);
 const compactText = text(compactHtml);
-ok(compactHtml.includes('class="cwrap"') && !compactHtml.includes('class="hero') && !compactHtml.includes('details class="rules"') && !compactHtml.includes('class="roof"'), 'compact: only header line and house');
-ok(/<span class="cpill urgent">2 Räume jetzt lüften<\/span>/.test(compactHtml), 'compact: number of rooms in the header line');
+ok(compactHtml.includes('class="cwrap"') && !compactHtml.includes('class="hero') && !compactHtml.includes('details class="rules"') && compactHtml.includes('class="roof"'), 'compact: only header line and house with roof');
+ok(!withHouse('none', { compact: true }).includes('class="roof"') && withHouse('roof', { compact: true }).includes('class="frame roofed"'), 'compact: same house setting');
+ok(/<span class="cpill ok">2 Räume lüften gerade<\/span>/.test(compactHtml), 'compact: number of rooms in the header line');
 ok(/draußen 7,\d g\/m³ · 6 °C/.test(compactText), 'compact: outdoor value');
 ok(/24<ha-icon icon="mdi:window-open-variant">/.test(compactHtml) && !/24 min/.test(compactHtml), 'compact: minutes without "min"');
 ok(compactText.includes('Obergeschoss') && compactText.includes('Keller') && compactText.includes('Bad OG'), 'compact: floors and rooms');
 const compactClose = sampleData('de', now); compactClose.states['sensor.bad_t'].state = '15';
 ok(text(card.buildHtml(compactClose, { compact: true }, now)).includes('Fenster schließen: Bad OG (kühlt aus, 15 °C)'), 'compact: line close windows');
 ok(!card.buildHtml(sampleData('de', now), { compact: true }, now).includes('class="cclose"'), 'compact: no red line without a reason');
-ok(text(card.buildHtml(sampleData('en', now), { compact: true }, now)).includes('2 rooms to air out now'), 'compact en');
+ok(text(card.buildHtml(sampleData('en', now), { compact: true }, now)).includes('2 rooms are airing now'), 'compact en');
 
 // Dew point at the wall sensor
 const wallTile = (wallTemperature) => {
@@ -263,18 +477,18 @@ ok(!/water-thermometer/.test(card.buildHtml(sampleData('de', now), {}, now)), 'n
 // Time above the limit from hourly means
 const hourlyMeans = (hours, mean) => Array.from({ length: 168 }, (_, i) => ({ start: now - (168 - i) * 3600000, value: i >= 168 - hours ? mean : 60 }));
 const bathTile = (h, cfg) => tile(card.buildHtml(sampleData('de', now), cfg || {}, now, null, null, { 'sensor.bad_h': h }), 'Bad OG');
-ok(bathTile(hourlyMeans(5, 80)).includes('<div class="note since">seit 5 h > 70 %</div>'), '5 h above 70 %');
+ok(bathTile(hourlyMeans(5, 80)).includes('<span class="badges"><span class="note since" title="seit 5 h > 70 %">5 h > 70 %</span><span class="symbols"><span class="win'), '5 h above 70 %, in one line with the symbols');
 ok(!bathTile(hourlyMeans(2, 80)).includes('since'), 'no note below 3 h');
 ok(!bathTile(hourlyMeans(5, 80), { humid_hours: 0 }).includes('since'), 'humid_hours 0 switches it off');
-ok(bathTile(hourlyMeans(168, 80)).includes('seit 7 Tagen > 70 %'), 'whole week: 7 days, without "über"');
+ok(bathTile(hourlyMeans(168, 80)).includes('>7 T > 70 %<'), 'whole week: 7 days, without "über"');
 const withDailyMeans = (days) => Array.from({ length: 10 }, (_, i) => ({ start: now - 168 * 3600000 - (10 - i) * 86400000, value: i >= 10 - days ? 75 : 60 })).concat(hourlyMeans(168, 80));
-ok(bathTile(withDailyMeans(1)).includes('seit 8 Tagen > 70 %'), 'daily means before: 8 days');
-ok(bathTile(withDailyMeans(10)).includes('seit 17 Tagen > 70 %'), 'daily means before: 17 days');
-ok(bathTile(hourlyMeans(23, 80)).includes('seit 23 h > 70 %'), 'below 24 h in hours');
-ok(bathTile(hourlyMeans(30, 80)).includes('seit 1 Tag > 70 %'), '30 h = 1 day');
-ok(bathTile(hourlyMeans(47, 80)).includes('seit 2 Tagen > 70 %'), '47 h = 2 days');
+ok(bathTile(withDailyMeans(1)).includes('>8 T > 70 %<'), 'daily means before: 8 days');
+ok(bathTile(withDailyMeans(10)).includes('>17 T > 70 %<'), 'daily means before: 17 days');
+ok(bathTile(hourlyMeans(23, 80)).includes('>23 h > 70 %<'), 'below 24 h in hours');
+ok(bathTile(hourlyMeans(30, 80)).includes('>1 T > 70 %<'), '30 h = 1 day');
+ok(bathTile(hourlyMeans(47, 80)).includes('>2 T > 70 %<'), '47 h = 2 days');
 ok(/title="seit 2 Tagen > 70 %">2 T<ha-icon/.test(card.buildHtml(sampleData('de', now), { compact: true }, now, null, null, { 'sensor.bad_h': hourlyMeans(47, 80) })), 'compact: 2 T');
-ok(text(card.buildHtml(sampleData('en', now), {}, now, null, null, { 'sensor.bad_h': hourlyMeans(30, 80) })).includes('1 day > 70%'), 'en: 1 day');
+ok(text(card.buildHtml(sampleData('en', now), {}, now, null, null, { 'sensor.bad_h': hourlyMeans(30, 80) })).includes('1 d > 70%'), 'en: 1 day');
 ok(!bathTile(hourlyMeans(5, 69)).includes('since'), 'mean below the limit does not count');
 ok(/<span class="win long" title="seit 5 h > 70 %">5 h<ha-icon icon="mdi:timer-sand">/.test(card.buildHtml(sampleData('de', now), { compact: true }, now, null, null, { 'sensor.bad_h': hourlyMeans(5, 80) })), 'compact: hourglass with 5 h');
 ok(text(card.buildHtml(sampleData('en', now), {}, now, null, null, { 'sensor.bad_h': hourlyMeans(5, 80) })).includes('5 h > 70%'), 'en: 5 h above');
@@ -289,8 +503,8 @@ oddNames.states['sensor.bad_t'].state = '15';
 ok(text(card.buildHtml(oddNames, {}, now)).includes('kühlt aus (15 °C)'), 'area id "constructor" works like any other');
 
 // Language tags that Intl rejects
-ok(text(card.buildHtml(sampleData('de_DE', now), {}, now)).includes('Räume jetzt lüften'), 'de_DE is read as de-DE');
-ok(text(card.buildHtml(sampleData('x_', now), {}, now)).includes('rooms to air out now'), 'invalid language: English instead of an error');
+ok(text(card.buildHtml(sampleData('de_DE', now), {}, now)).includes('Räume lüften gerade'), 'de_DE is read as de-DE');
+ok(text(card.buildHtml(sampleData('x_', now), {}, now)).includes('rooms are airing now'), 'invalid language: English instead of an error');
 
 // Entities the card depends on
 const watched = card.buildModel(sampleData('de', now), { min_difference_entity: 'input_number.luften_mindestabstand' }, now).watched;

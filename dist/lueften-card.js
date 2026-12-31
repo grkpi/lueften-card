@@ -10,13 +10,17 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
   const DEFAULTS = {
     title: '',
+    show_title: true,
+    subtitle: '',
+    show_subtitle: true,
     compact: false,
+    house: 'auto',
     labels_room: ['raumklima', 'room_climate'],
     labels_basement: ['kellerklima', 'basement_climate'],
     labels_bathroom: ['badklima', 'bathroom_climate'],
@@ -34,14 +38,21 @@
     min_difference_entity: '',
     weather_entity: '',
     airing_enough_minutes: '',
+    longer_if_urgent: true,
     fan_enough_minutes: 30,
     clearly_drier_above: 2,
     trend_threshold: 3,
     cool_below: 16,
     warmer_outside_above: 3,
     dew_point_margin: 3,
-    humid_hours: 3
+    humid_hours: 3,
+    co2_above: 1000,
+    co2_urgent_above: 2000,
+    co2_enough_below: 800
   };
+  // House around the rooms: by the number of floors and rooms, roof and walls,
+  // roof only, or nothing.
+  const HOUSE_MODES = ['auto', 'full', 'roof', 'none'];
   const MINUTE = 60000;
   const DAY = 86400000;
   // Trend: humidity now compared with this many minutes ago.
@@ -51,6 +62,8 @@
   const DAILY_MEANS_DAYS = 90;
   // A smart plug with a dehumidifier counts as drying from this power.
   const DRYING_WATT = 30;
+  // CO₂ of the outside air in ppm; there is hardly ever a sensor for it.
+  const OUTDOOR_CO2 = 440;
   // The card checks itself this often, without any state change.
   const TICK = 30000;
   const PAST_INTERVAL = 5 * MINUTE;
@@ -64,7 +77,8 @@
   const TEXT = {
     de: {
       title: 'Lüften',
-      subtitle: 'Wo steckt gerade zu viel Feuchtigkeit im Haus?',
+      subtitle: 'Welche Zimmer haben eine zu hohe Luftfeuchtigkeit?',
+      subtitleRoom: 'Lohnt sich Lüften gerade?',
       outside: 'Referenz draußen',
       outsideWeather: 'Referenz draußen (Wetter)',
       closeTitle: 'Fenster schließen',
@@ -81,22 +95,40 @@
       since: (h, g) => `seit ${h < 24 ? h + ' h' : (Math.round(h / 24) === 1 ? '1 Tag' : Math.round(h / 24) + ' Tagen')} > ${g} %`,
       sinceShort: (h) => (h < 24 ? h + ' h' : Math.round(h / 24) + ' T'),
       ruleDew: (d) => ` Das Tropfen-Thermometer an einem Wandsensor zeigt, wie viel wärmer die Wand noch ist als der Taupunkt der Raumluft, sobald es weniger als ${d} K sind; rot heißt: Tauwasser möglich.`,
-      ruleSince: (h) => ` „seit … h“ zeigt, dass ein Raum schon mindestens ${h} Stunden über seiner Grenze liegt.`,
+      ruleSince: (h) => ` „… h > … %“ zeigt, dass ein Raum schon mindestens ${h} Stunden über seiner Grenze liegt.`,
       trend: (d, m) => `${d > 0 ? '+' : '−'}${Math.abs(d)} Punkte in ${m} min`,
       ruleTrend: (t, m) => ` Der Pfeil neben der Feuchte zeigt, dass sie in den letzten ${m} Minuten um mindestens ${t} Punkte gestiegen oder gefallen ist.`,
       ok: 'Alles gut',
       one: 'Raum jetzt lüften',
       many: 'Räume jetzt lüften',
       okText: 'Kein Raum ist zu feucht, oder draußen ist die Luft gerade nicht trockener.',
+      allPointlessText: 'Draußen ist die Luft kaum trockener als drinnen. Lüften bringt gerade nichts.',
+      pointless: 'Lüften bringt nichts',
+      rulePointless: (d) => ` „Lüften bringt nichts“ (oder das Symbol mit dem durchgestrichenen Fenster) heißt: Der Raum ist nicht einmal ${d} g/m³ feuchter als die Außenluft, oder draußen ist es sogar feuchter.`,
       urgentCount: (n) => `Davon ${n} dringend. `,
+      alreadyAiring: (n) => (n === 1 ? '1 weiterer lüftet schon. ' : `${n} weitere lüften schon. `),
+      oneAiring: 'Raum lüftet gerade',
+      manyAiring: 'Räume lüften gerade',
+      nothingElse: 'Kein weiterer Raum muss jetzt gelüftet werden.',
       airText: (m) => `Draußen ist die Luft deutlich trockener. ${m} Minuten Stoßlüften helfen am meisten.`,
       airLow: 'Draußen ist die Luft etwas trockener. Lüften hilft, wirkt aber langsam.',
       ranking: 'Größter Effekt zuerst',
       urgent: 'dringend',
       possible: 'möglich',
+      downTo: 'bis',
+      afterTitle: 'Relative Feuchte jetzt → bestenfalls nach dem Lüften (Luft ganz getauscht und wieder auf Raumtemperatur)',
+      ruleAfter: ' „62 % → bis 48 %“ in der Rangliste heißt: relative Feuchte jetzt und bestenfalls nach dem Lüften, wenn die Luft ganz getauscht und wieder auf Raumtemperatur ist. Wände und Möbel geben danach noch Feuchte ab.',
       inside: 'innen',
+      markerBoth: 'Blaue Marke = Wert draußen',
+      co2Goal: 'CO₂ jetzt → Ziel beim Lüften',
+      co2Names: (names) => `Zu viel CO₂: ${names}. `,
+      co2Rooms: (n) => `Zu viel CO₂ in ${n} Räumen. `,
+      co2First: 'Das geht vor, auch wenn es draußen feuchter ist. ',
+      co2Air: (m) => `${m} Minuten Stoßlüften helfen am meisten.`,
+      ruleCo2: (p) => ` CO₂: Lüften lohnt ab ${p.above} ppm, dringend ab ${p.urgentAbove} ppm; bei offenem Fenster reicht es unter ${p.enoughBelow} ppm. Zu viel CO₂ geht vor: Der Wert steht dann groß in der Kachel, und die Karte rät erst wieder zum Schließen, wenn er niedrig genug ist.`,
       marker: 'Blaue Marke = Feuchte draußen',
       house: 'Das Haus im Querschnitt',
+      flat: 'Die Räume',
       st3: 'Dringend',
       st2: 'Lüften lohnt',
       st1: 'Beobachten',
@@ -105,7 +137,7 @@
       wall: 'Wand',
       pct: (n) => `${n} %`,
       pctSign: ' %',
-      rule: (p) => `Lüften lohnt ab ${p.room} % relativer Feuchte (Keller ${p.basement} %, Bäder ${p.bathroom} %, Wandsensoren ${p.wall} %), wenn der Raum mindestens ${p.minDifference} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.urgentAbove} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.airingMinutes} Minuten wird es orange${p.airingIsAutomatic ? ' (je nach Außentemperatur)' : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fanMinutes} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.coolBelow > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.coolBelow} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
+      rule: (p) => `Lüften lohnt ab ${p.room} % relativer Feuchte (Keller ${p.basement} %, Bäder ${p.bathroom} %, Wandsensoren ${p.wall} %), wenn der Raum mindestens ${p.minDifference} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.urgentAbove} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.airingMinutes} Minuten wird es orange${p.airingIsAutomatic ? ' (je nach Außentemperatur)' : ''}${p.longMinutes ? `, in einem dringenden Raum erst ab ${p.longMinutes}` : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fanMinutes} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.coolBelow > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.coolBelow} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
       eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
       eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label, und keine Wetter-Entität liefert Feuchte und Temperatur.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
@@ -115,7 +147,8 @@
     },
     en: {
       title: 'Lüften',
-      subtitle: 'Where is there too much moisture in the house right now?',
+      subtitle: 'Which rooms are too humid right now?',
+      subtitleRoom: 'Is it worth airing right now?',
       outside: 'Outdoor reference',
       outsideWeather: 'Outdoor reference (weather)',
       closeTitle: 'Close windows',
@@ -139,15 +172,33 @@
       one: 'room to air out now',
       many: 'rooms to air out now',
       okText: 'No room is too humid, or the air outside is not drier right now.',
+      allPointlessText: 'The air outside is hardly drier than inside. Airing won’t help right now.',
+      pointless: 'airing won’t help',
+      rulePointless: (d) => ` “airing won’t help” (or the icon with the crossed-out window) means: the room holds less than ${d} g/m³ more moisture than the outside air, or it is even more humid outside.`,
       urgentCount: (n) => `${n} of them urgent. `,
+      alreadyAiring: (n) => `${n} more already airing. `,
+      oneAiring: 'room is airing now',
+      manyAiring: 'rooms are airing now',
+      nothingElse: 'No other room needs airing right now.',
       airText: (m) => `The air outside is clearly drier. ${m} minutes with the windows wide open helps most.`,
       airLow: 'The air outside is slightly drier. Airing out helps, but slowly.',
       ranking: 'Biggest effect first',
       urgent: 'urgent',
       possible: 'possible',
+      downTo: 'min.',
+      afterTitle: 'Relative humidity now → at best after airing (all air exchanged and back at room temperature)',
+      ruleAfter: ' “62% → min. 48%” in the ranking means: relative humidity now and at best after airing, once all the air has been exchanged and is back at room temperature. Walls and furniture still release moisture afterwards.',
       inside: 'inside',
+      markerBoth: 'Blue mark = value outside',
+      co2Goal: 'CO₂ now → goal when airing',
+      co2Names: (names) => `Too much CO₂: ${names}. `,
+      co2Rooms: (n) => `Too much CO₂ in ${n} rooms. `,
+      co2First: 'This comes first, even if it is more humid outside. ',
+      co2Air: (m) => `${m} minutes with the windows wide open helps most.`,
+      ruleCo2: (p) => ` CO₂: airing is worthwhile from ${p.above} ppm, urgent from ${p.urgentAbove} ppm; with the window open, below ${p.enoughBelow} ppm is enough. Too much CO₂ comes first: the value is then the big number in the tile, and the card advises closing the window only once it is low enough.`,
       marker: 'Blue mark = humidity outside',
       house: 'The house in cross-section',
+      flat: 'The rooms',
       st3: 'Urgent',
       st2: 'Worth airing',
       st1: 'Watch',
@@ -156,7 +207,7 @@
       wall: 'wall',
       pct: (n) => `${n}%`,
       pctSign: '%',
-      rule: (p) => `Airing out is worthwhile above ${p.room}% relative humidity (basement ${p.basement}%, bathrooms ${p.bathroom}%, wall sensors ${p.wall}%) if the room holds at least ${p.minDifference} g/m³ more moisture than the outside air. Urgent from ${p.urgentAbove} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.airingMinutes} minutes${p.airingIsAutomatic ? ' (depending on the outdoor temperature)' : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fanMinutes} minutes. Red means: close the window, the air outside holds more moisture than inside${p.coolBelow > 0 ? ` or the room has cooled below ${p.coolBelow} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
+      rule: (p) => `Airing out is worthwhile above ${p.room}% relative humidity (basement ${p.basement}%, bathrooms ${p.bathroom}%, wall sensors ${p.wall}%) if the room holds at least ${p.minDifference} g/m³ more moisture than the outside air. Urgent from ${p.urgentAbove} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.airingMinutes} minutes${p.airingIsAutomatic ? ' (depending on the outdoor temperature)' : ''}${p.longMinutes ? `, in an urgent room only after ${p.longMinutes}` : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fanMinutes} minutes. Red means: close the window, the air outside holds more moisture than inside${p.coolBelow > 0 ? ` or the room has cooled below ${p.coolBelow} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
       eNoRooms: 'No humidity sensor carries one of the climate labels.',
       eNoOutside: 'No humidity sensor carries the outdoor label, and no weather entity provides humidity and temperature.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
@@ -169,10 +220,20 @@
   const EDITOR_TEXT = {
     de: {
       title: 'Überschrift (leer = „Lüften“)',
-      compact: 'Kompakte Ansicht (nur das Haus)',
+      show_title: 'Überschrift anzeigen',
+      subtitle: 'Untertitel (leer = automatisch; nicht auf Tablets und in der kompakten Ansicht)',
+      show_subtitle: 'Untertitel anzeigen',
+      compact: 'Kompakte Ansicht (nur die Räume)',
+      house: 'Rahmen um die Räume',
+      house_auto: 'Automatisch (nach Etagen und Räumen)',
+      house_full: 'Dach und Wände',
+      house_roof: 'Nur Dach',
+      house_none: 'Ohne',
+      sec_look: 'Optik',
       sec_labels: 'Labels',
       sec_limits: 'Grenzen relative Feuchte',
       sec_rules: 'Regeln',
+      sec_co2: 'CO₂',
       labels_room: 'Wohnräume',
       labels_basement: 'Keller',
       labels_bathroom: 'Bäder',
@@ -190,20 +251,34 @@
       min_difference: 'Mindestabstand innen zu außen (g/m³)',
       min_difference_entity: 'Mindestabstand aus Helfer (statt fester Zahl)',
       airing_enough_minutes: 'Lüftdauer, Fenstersymbol orange ab Minuten (leer = nach Außentemperatur)',
+      longer_if_urgent: 'Lüftdauer verdoppeln, solange der Raum dringend ist (nur ohne feste Lüftdauer)',
       fan_enough_minutes: 'Lüftersymbol orange ab Minuten',
       clearly_drier_above: '„Deutlich trockener“ ab Abstand (g/m³)',
       trend_threshold: 'Trendpfeil ab Punkten pro Stunde (0 = aus)',
       cool_below: 'Raum kühlt aus unter (°C, 0 = aus)',
       warmer_outside_above: 'Sommerhinweis, wenn draußen wärmer um (°C, 0 = aus)',
       dew_point_margin: 'Wandsensor: Hinweis, wenn Wand weniger über dem Taupunkt als (K, 0 = aus)',
-      humid_hours: '„Seit … h über der Grenze“ ab Stunden (0 = aus)'
+      humid_hours: '„Seit … h über der Grenze“ ab Stunden (0 = aus)',
+      co2_above: 'Lüften lohnt ab (ppm, 0 = CO₂ nicht beachten)',
+      co2_urgent_above: 'Dringend ab (ppm)',
+      co2_enough_below: 'Bei offenem Fenster genug gelüftet unter (ppm)'
     },
     en: {
       title: 'Title (empty = “Lüften”)',
-      compact: 'Compact view (house only)',
+      show_title: 'Show the title',
+      subtitle: 'Subtitle (empty = automatic; not on tablets and in the compact view)',
+      show_subtitle: 'Show the subtitle',
+      compact: 'Compact view (rooms only)',
+      house: 'Frame around the rooms',
+      house_auto: 'Automatic (by floors and rooms)',
+      house_full: 'Roof and walls',
+      house_roof: 'Roof only',
+      house_none: 'None',
+      sec_look: 'Appearance',
       sec_labels: 'Labels',
       sec_limits: 'Relative humidity limits',
       sec_rules: 'Rules',
+      sec_co2: 'CO₂',
       labels_room: 'Living rooms',
       labels_basement: 'Basement',
       labels_bathroom: 'Bathrooms',
@@ -221,13 +296,17 @@
       min_difference: 'Minimum difference inside to outside (g/m³)',
       min_difference_entity: 'Minimum difference from helper (instead of fixed number)',
       airing_enough_minutes: 'Airing time, window icon orange after minutes (empty = by outdoor temperature)',
+      longer_if_urgent: 'Double the airing time while the room is urgent (only without a fixed airing time)',
       fan_enough_minutes: 'Fan icon orange after minutes',
       clearly_drier_above: '“Clearly drier” from difference (g/m³)',
       trend_threshold: 'Trend arrow from points per hour (0 = off)',
       cool_below: 'Room cooling down below (°C, 0 = off)',
       warmer_outside_above: 'Summer note when warmer outside by (°C, 0 = off)',
       dew_point_margin: 'Wall sensor: note when the wall is less above the dew point than (K, 0 = off)',
-      humid_hours: '“… h above the limit” from hours (0 = off)'
+      humid_hours: '“… h above the limit” from hours (0 = off)',
+      co2_above: 'Airing worthwhile from (ppm, 0 = ignore CO₂)',
+      co2_urgent_above: 'Urgent from (ppm)',
+      co2_enough_below: 'With the window open, aired enough below (ppm)'
     }
   };
 
@@ -310,7 +389,11 @@
     const helper = merged.min_difference_entity ? states[merged.min_difference_entity] : null;
     return {
       title: merged.title,
+      showTitle: merged.show_title !== false,
+      subtitle: merged.subtitle,
+      showSubtitle: merged.show_subtitle !== false,
       compact: merged.compact,
+      house: HOUSE_MODES.includes(merged.house) ? merged.house : DEFAULTS.house,
       weatherEntity: merged.weather_entity,
       helperEntity: merged.min_difference_entity,
       labels: {
@@ -332,13 +415,15 @@
       urgentAbove: number('urgent_above'),
       minDifference: toNumber(helper ? helper.state : null, number('min_difference')),
       airingMinutes: toNumber(merged.airing_enough_minutes, null),
+      longerIfUrgent: merged.longer_if_urgent !== false,
       fanMinutes: number('fan_enough_minutes'),
       clearlyDrierAbove: number('clearly_drier_above'),
       trendThreshold: number('trend_threshold'),
       coolBelow: number('cool_below'),
       warmerOutsideAbove: number('warmer_outside_above'),
       dewPointMargin: number('dew_point_margin'),
-      humidHours: number('humid_hours')
+      humidHours: number('humid_hours'),
+      co2: { above: number('co2_above'), urgentAbove: number('co2_urgent_above'), enoughBelow: number('co2_enough_below') }
     };
   }
 
@@ -409,12 +494,13 @@
 
   /** Sorts the entities the card can use by kind, in one pass over all states. */
   function groupEntities(states) {
-    const groups = { humidity: [], temperature: [], power: [], openings: [], thermostats: [], outputs: [], weather: [] };
+    const groups = { humidity: [], temperature: [], power: [], co2: [], openings: [], thermostats: [], outputs: [], weather: [] };
     Object.keys(states).forEach((id) => {
       const domain = domainOf(id);
       if (domain === 'sensor') {
         const deviceClass = (states[id].attributes || {}).device_class;
         if (deviceClass === 'humidity' || deviceClass === 'temperature' || deviceClass === 'power') groups[deviceClass].push(id);
+        else if (deviceClass === 'carbon_dioxide') groups.co2.push(id);
       } else if (domain === 'binary_sensor' || domain === 'cover') groups.openings.push(id);
       else if (domain === 'climate') groups.thermostats.push(id);
       else if (domain === 'weather') groups.weather.push(id);
@@ -494,6 +580,9 @@
 
     const airingIsAutomatic = settings.airingMinutes === null;
     const airingMinutes = airingIsAutomatic ? autoAiringMinutes(outdoor.temperature.celsius) : settings.airingMinutes;
+    // A room that is still urgent after the airing time (e.g. after a shower)
+    // gets twice as long, never more. A fixed airing time always counts as it is.
+    const longMinutes = airingIsAutomatic && settings.longerIfUrgent ? airingMinutes * 2 : null;
 
     // --- Open windows and doors to the outside, longest per area ---
     const leadsOutside = (id) => registry.hasOwnLabel(id, settings.labels.opening) ||
@@ -533,8 +622,11 @@
       if (!registry.hasDeviceLabel(id, labels)) return false;
       return domain === nativeDomain || registry.outputCount(registry.deviceIdOf(id)) === 1;
     };
+    // A binary_sensor counts as a fan with a label of its own, e.g. a threshold
+    // helper on the power of a cooker hood, whose light alone is not a fan.
+    const isFanSensor = (id) => domainOf(id) === 'binary_sensor' && registry.hasOwnLabel(id, settings.labels.fan);
     const fanSince = new Map();
-    groups.outputs.filter((id) => isLabelledOutput(id, settings.labels.fan, 'fan')).forEach((id) => {
+    groups.outputs.filter((id) => isLabelledOutput(id, settings.labels.fan, 'fan')).concat(groups.openings.filter(isFanSensor)).forEach((id) => {
       watched.add(id);
       const area = registry.areaOf(id);
       if (!area || states[id].state !== 'on') return;
@@ -612,6 +704,40 @@
       return celsius - point < settings.dewPointMargin ? { point: point, gap: celsius - point } : null;
     };
 
+    // CO₂ needs no label: a sensor counts for its area. With several tiles in
+    // the area it belongs to the one from the same device, else to the first
+    // that is not on the wall. The highest value per tile counts.
+    const co2BySensor = new Map();
+    if (settings.co2.above > 0) {
+      groups.co2.forEach((id) => {
+        const area = registry.areaOf(id);
+        const inArea = area ? sensors.filter((sensor) => sensor.area === area) : [];
+        if (inArea.length === 0) return;
+        watched.add(id);
+        const value = stateNumber(id);
+        if (isNaN(value)) return;
+        const deviceId = registry.deviceIdOf(id);
+        const owner = inArea.find((sensor) => deviceId && registry.deviceIdOf(sensor.id) === deviceId) ||
+          inArea.find((sensor) => !sensor.type.isWall) || inArea[0];
+        const known = co2BySensor.get(owner.id);
+        if (!known || known.value < value) co2BySensor.set(owner.id, { id: id, value: value });
+      });
+    }
+    // With the window open, airing goes on until the lower limit is reached;
+    // otherwise the advice would stop as soon as the value drops a little.
+    const co2Of = (sensor, isOpenNow) => {
+      const co2 = co2BySensor.get(sensor.id);
+      if (!co2) return null;
+      const limit = isOpenNow ? Math.min(settings.co2.enoughBelow, settings.co2.above) : settings.co2.above;
+      const level = co2.value < limit ? LEVEL_OK : (co2.value >= settings.co2.urgentAbove ? LEVEL_URGENT : LEVEL_AIR);
+      return { id: co2.id, value: co2.value, level: level };
+    };
+
+    // Too much CO₂ comes before humidity, for all tiles of the area: no advice
+    // against airing and none to close the window until it is low enough.
+    const isTooMuch = (co2) => co2 !== null && co2.level >= LEVEL_AIR;
+    const co2Areas = new Set(sensors.filter((sensor) => isTooMuch(co2Of(sensor, openSince.has(sensor.area)))).map((sensor) => sensor.area));
+
     const deviceName = (id) => {
       const device = registry.lookUp(id).device;
       return String((device && (device.name_by_user || device.name)) || attributesOf(id).friendly_name || id).trim();
@@ -630,16 +756,21 @@
       return Math.abs(change) >= settings.trendThreshold ? change : 0;
     };
 
+    // Below half the minimum difference airing does nothing, or even harm.
+    const pointlessBelow = settings.minDifference / 2;
     const rooms = sensors.map((sensor) => {
       const area = sensor.area ? areas[sensor.area] : null;
       const celsius = sensor.temperature.celsius;
       const absolute = absoluteHumidity(celsius, sensor.humidity);
       const openMinutes = minutesSince(openSince, sensor.area);
       const isOpenNow = openMinutes !== null;
+      const co2 = co2Of(sensor, isOpenNow);
+      const hasCo2Priority = co2Areas.has(sensor.area);
+      const humidityLevel = levelOf(sensor.humidity, sensor.type.limit, absolute - outdoor.absolute >= settings.minDifference);
       // Window open longer than the airing time and the room too cold: the
       // walls cool down, moisture would settle on them. Not for wall sensors:
       // they sit on the cold outer wall and are always colder.
-      const isCoolingDown = isOpenNow && !sensor.type.isWall && openMinutes >= airingMinutes &&
+      const isCoolingDown = isOpenNow && !hasCo2Priority && !sensor.type.isWall && openMinutes >= airingMinutes &&
         settings.coolBelow > 0 && celsius < settings.coolBelow;
       return {
         id: sensor.id,
@@ -653,19 +784,34 @@
         humidity: sensor.humidity,
         temperature: sensor.temperature,
         absolute: absolute,
-        level: levelOf(sensor.humidity, sensor.type.limit, absolute - outdoor.absolute >= settings.minDifference),
+        // At the same temperature the relative humidity is proportional to the
+        // absolute one: what is left once the room holds only outside air.
+        humidityAfter: sensor.humidity * outdoor.absolute / absolute,
+        level: isTooMuch(co2) ? Math.max(co2.level, humidityLevel) : humidityLevel,
+        humidityLevel: humidityLevel,
         trend: trendOf(sensor.id, sensor.humidity),
         openMinutes: openMinutes,
         openEntity: openEntity.get(sensor.area) || null,
-        isTooHumidOutside: isOpenNow && outdoor.absolute > absolute,
+        isTooHumidOutside: isOpenNow && !hasCo2Priority && outdoor.absolute > absolute,
+        // Hint for a closed window only: while airing, the room air gets close
+        // to the outside air, so this must never ask to close a window.
+        isAiringPointless: !isOpenNow && !hasCo2Priority && absolute - outdoor.absolute < pointlessBelow,
         isCoolingDown: isCoolingDown,
         isHeating: isOpenNow && heatingAreas.has(sensor.area),
         fanMinutes: minutesSince(fanSince, sensor.area),
         isDrying: dryingAreas.has(sensor.area),
         dew: wallDewPoint(sensor),
+        co2: co2,
+        isCo2Reason: isTooMuch(co2),
         hoursAbove: hoursAboveLimit(means ? means[sensor.id] : null, sensor.humidity, sensor.type.limit, settings.humidHours, now)
       };
     });
+    // The window belongs to the whole area, so all its sensors get the same
+    // limit. Wall sensors do not extend it: the cold wall stays humid longer.
+    const urgentAreas = new Set(sensors
+      .filter((sensor, index) => !sensor.type.isWall && rooms[index].level === LEVEL_URGENT)
+      .map((sensor) => sensor.area));
+    rooms.forEach((room) => { room.airingMinutes = longMinutes !== null && urgentAreas.has(room.area) ? longMinutes : airingMinutes; });
     const collator = intlFor(language).collator;
     rooms.sort((a, b) => collator.compare(a.name, b.name));
 
@@ -688,9 +834,12 @@
       outdoor: outdoor,
       airingMinutes: airingMinutes,
       airingIsAutomatic: airingIsAutomatic,
+      longMinutes: longMinutes,
       rooms: rooms,
       floors: floorList,
-      ranking: rooms.filter((room) => room.level >= LEVEL_AIR).sort((a, b) => b.absolute - a.absolute),
+      isPointlessForAll: rooms.length > 0 && rooms.every((room) => room.absolute - outdoor.absolute < pointlessBelow),
+      ranking: rooms.filter((room) => room.level >= LEVEL_AIR).sort((a, b) => (b.isCo2Reason - a.isCo2Reason) ||
+        (a.isCo2Reason ? b.co2.value - a.co2.value : b.absolute - a.absolute)),
       watched: Array.from(watched)
     };
   }
@@ -704,14 +853,22 @@
     const entityLink = (id) => (id ? ` data-entity="${escapeHtml(id)}"` : '');
     const temperatureText = (temperature) => (isNaN(temperature.value) ? '–' : rounded(temperature.value) + ' ' + escapeHtml(temperature.unit));
 
-    const count = ranking.length;
-    const urgentCount = ranking.filter((room) => room.level === LEVEL_URGENT).length;
-    const mood = count === 0 ? 'ok' : (urgentCount > 0 ? 'urgent' : 'warn');
-    const summary = count === 0 ? texts.ok : (count === 1 ? texts.one : texts.many);
+    // The big number counts what is left to do: a room with an open window is
+    // already airing. It stays in the ranking.
+    const roomsToAir = ranking.filter((room) => room.openMinutes === null);
+    const airingCount = ranking.length - roomsToAir.length;
+    const isOnlyAiring = roomsToAir.length === 0 && airingCount > 0;
+    const count = isOnlyAiring ? airingCount : roomsToAir.length;
+    const urgentCount = roomsToAir.filter((room) => room.level === LEVEL_URGENT).length;
+    const mood = roomsToAir.length === 0 ? 'ok' : (urgentCount > 0 ? 'urgent' : 'warn');
+    const summary = count === 0 ? texts.ok
+      : (isOnlyAiring ? (count === 1 ? texts.oneAiring : texts.manyAiring) : (count === 1 ? texts.one : texts.many));
     const title = escapeHtml(settings.title || texts.title);
 
     // --- Parts used in several places ---
     const icon = (name) => `<ha-icon icon="mdi:${name}"></ha-icon>`;
+    // Crossed-out window; MDI has no such icon, so it is drawn here.
+    const windowOffIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h10a1 1 0 0 1 1 1v10M4 9v10a1 1 0 0 0 1 1h10M12 4v4M12 16v4M4 12h4M16 12h4M3 3l18 18"/></svg>';
     const iconBadge = (cssClass, titleText, text, iconName) => `<span class="win${cssClass}"${titleText ? ` title="${titleText}"` : ''}>${text}${icon(iconName)}</span>`;
     const durationBadge = (minutes, limit, iconName, isClose, short) => {
       if (minutes === null) return '';
@@ -727,17 +884,27 @@
       const isBelow = room.dew.gap <= 0;
       return iconBadge(isBelow ? ' close' : ' long', texts.dewTitle(point, gap, isBelow), gap, 'water-thermometer');
     };
-    const badges = (room, short) => {
-      const html = durationBadge(room.openMinutes, airingMinutes, 'window-open-variant', room.isTooHumidOutside || room.isCoolingDown, short) +
+    const badges = (room, short, lead) => {
+      const symbols = durationBadge(room.openMinutes, room.airingMinutes, 'window-open-variant', room.isTooHumidOutside || room.isCoolingDown, short) +
         (room.isHeating ? iconBadge(' heat', texts.heatOn, '', 'radiator') : '') +
         durationBadge(room.fanMinutes, settings.fanMinutes, 'fan', false, short) +
         (room.isDrying ? iconBadge('', texts.dryOn, '', 'air-humidifier') : '') +
         dewBadge(room) +
         (short && room.hoursAbove !== null ? iconBadge(' long', texts.since(room.hoursAbove, room.limit), texts.sinceShort(room.hoursAbove), 'timer-sand') : '');
-      return html ? `<span class="badges">${html}</span>` : '';
+      if (!lead) return symbols ? `<span class="badges">${symbols}</span>` : '';
+      // The symbols stay together: they follow the text or wrap as a group.
+      return `<span class="badges">${lead}${symbols ? `<span class="symbols">${symbols}</span>` : ''}</span>`;
     };
+    // Shares the line with the symbols, so a tile stays as low as possible.
+    const sinceNote = (room) => (room.hoursAbove !== null
+      ? `<span class="note since" title="${texts.since(room.hoursAbove, room.limit)}">${texts.sinceShort(room.hoursAbove)} > ${texts.pct(room.limit)}</span>` : '');
     const roomTemperature = (room) => (room.isCoolingDown ? `<span class="cold">${temperatureText(room.temperature)}</span>` : temperatureText(room.temperature));
     const trendArrow = (room) => (room.trend ? `<span class="trend" title="${texts.trend(room.trend, TREND_MINUTES)}">${room.trend > 0 ? '↑' : '↓'}</span>` : '');
+    const shutIcon = (room) => (room.isAiringPointless ? `<span class="shut" title="${texts.pointless}">${windowOffIcon}</span>` : '');
+    // Too much CO₂ is the big number instead of the humidity, and a tap shows its history.
+    const tileEntity = (room) => entityLink(room.isCo2Reason ? room.co2.id : room.id);
+    const co2Value = (room) => `<div class="tval">${rounded(room.co2.value)}<span class="ppm"> ppm</span><span class="gas"> CO₂</span></div>`;
+    const goodCo2 = (room) => (room.co2 && !room.isCo2Reason ? `<span class="airq" title="CO₂"${entityLink(room.co2.id)}>${rounded(room.co2.value)} ppm</span>` : '');
     const closeReasons = (room, coolText) => [room.isTooHumidOutside ? texts.whyHumid : '', room.isCoolingDown ? (coolText || texts.whyCool) : ''].filter(Boolean).join(', ');
 
     // --- Windows to close, one line per area ---
@@ -758,34 +925,58 @@
     listRooms(texts.eNoTemp, rooms.filter((room) => isNaN(room.temperature.celsius)));
     const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
 
+    // A house has several floors, a flat has one or none, and there may be just
+    // one room, e.g. in a shared flat. Only a house gets a roof by itself; a
+    // bungalow gets it from the setting. A single floor needs no name.
+    const hasFloors = floors.length > 1;
+    const isOneRoom = new Set(rooms.map((room) => room.area || room.id)).size < 2;
+    const houseMode = settings.house !== 'auto' ? settings.house : (hasFloors ? 'full' : (isOneRoom ? 'none' : 'walls'));
+    const hasRoof = houseMode === 'full' || houseMode === 'roof';
+    const floorName = (floor) => (hasFloors ? `<div class="caps">${escapeHtml(floor.name)}</div>` : '');
+
+    // Roof and walls around the rooms. The walls are borders of the floors, see
+    // the style sheet; a narrow card gets the roof only.
+    const frameClass = { full: 'frame roofed outlined', roof: 'frame roofed', walls: 'frame outlined walls', none: 'frame' }[houseMode] + (hasFloors ? '' : ' unnamed');
+    const roof = hasRoof ? '<div class="roof"><div class="gable"></div><svg viewBox="0 0 600 46" preserveAspectRatio="none"><path d="M4 44 L300 4 L596 44" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg></div>' : '';
+
     if (settings.compact) {
       // Compact view: one header line, close-window line, only the house.
       const closeLine = roomsToClose.length === 0 ? '' : `
         <div class="cclose">${texts.closeTitle}: ${roomsToClose.map((room) => `<span${entityLink(room.openEntity)}>${escapeHtml(room.areaName || room.name)} (${closeReasons(room, `${texts.whyCool}, ${temperatureText(room.temperature)}`)})</span>`).join(', ')}</div>`;
       const compactTile = (room) => `
-        <div class="ctile s${room.level}"${entityLink(room.id)} title="${escapeHtml(room.name)}">
+        <div class="ctile s${room.level}"${tileEntity(room)} title="${escapeHtml(room.name)}">
           <div class="tname">${escapeHtml(room.name)}</div>
-          <div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}</div>${badges(room, true)}
+          ${room.isCo2Reason ? `${co2Value(room)}
+          <div class="small">${texts.pct(rounded(room.humidity))}${trendArrow(room)}</div>` : `<div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${shutIcon(room)}</div>`}${badges(room, true)}
         </div>`;
       const compactFloors = floors.map((floor) => `
         <div class="cfloor">
-          <div class="caps">${escapeHtml(floor.name)}</div>
+          ${floorName(floor)}
           <div class="ctiles">${floor.rooms.map(compactTile).join('')}</div>
         </div>`).join('');
       return `
         <div class="cwrap">
           <div class="ctop">
-            <div class="ctitle">${title} <span class="cpill ${mood}">${count === 0 ? '' : count + ' '}${summary}</span></div>
+            <div class="ctitle">${settings.showTitle ? `${title} ` : ''}<span class="cpill ${mood}">${count === 0 ? '' : count + ' '}${summary}</span></div>
             <div class="cout"${entityLink(outdoor.id)}>${outdoor.isWeather ? texts.outShortWeather : texts.outShort} ${oneDecimal(outdoor.absolute)} g/m³ · ${temperatureText(outdoor.temperature)}</div>
           </div>${closeLine}
-          ${compactFloors}${hint}
+          <div class="${frameClass}"><div class="chouse">${roof}${compactFloors}</div></div>${hint}
         </div>`;
     }
 
     // --- Text next to the big number ---
     const summaryText = () => {
-      if (count === 0) return texts.okText;
-      const airing = ranking[0].absolute - outdoor.absolute >= settings.clearlyDrierAbove ? texts.airText(airingMinutes) : texts.airLow;
+      if (count === 0) return model.isPointlessForAll ? texts.allPointlessText : texts.okText;
+      // The outside air is only called drier if humidity is a reason at all.
+      const tooHumid = roomsToAir.filter((room) => room.humidityLevel >= LEVEL_AIR);
+      const mostHumid = Math.max(...tooHumid.map((room) => room.absolute));
+      const airing = isOnlyAiring ? texts.nothingElse
+        : tooHumid.length === 0 ? texts.co2Air(airingMinutes)
+          : mostHumid - outdoor.absolute >= settings.clearlyDrierAbove ? texts.airText(airingMinutes) : texts.airLow;
+      const co2Rooms = roomsToAir.filter((room) => room.isCo2Reason);
+      const co2Note = co2Rooms.length === 0 ? ''
+        : (co2Rooms.length > 2 ? texts.co2Rooms(co2Rooms.length) : texts.co2Names(co2Rooms.map((room) => escapeHtml(room.name)).join(', '))) +
+          (co2Rooms.some((room) => outdoor.absolute > room.absolute) ? texts.co2First : '');
       // Summer: outside clearly warmer than the rooms to air, airing heats up.
       const temperatures = ranking.map((room) => room.temperature.celsius).filter((celsius) => !isNaN(celsius));
       const inside = temperatures.reduce((sum, celsius) => sum + celsius, 0) / temperatures.length;
@@ -794,15 +985,16 @@
       const warmNote = settings.warmerOutsideAbove > 0 && warmer >= settings.warmerOutsideAbove
         ? texts.warmText(Math.round(fahrenheit ? warmer * 9 / 5 : warmer) + (fahrenheit ? ' °F' : ' °C'))
         : '';
-      return (urgentCount > 0 ? texts.urgentCount(urgentCount) : '') + airing + warmNote;
+      return (urgentCount > 0 ? texts.urgentCount(urgentCount) : '') +
+        (airingCount > 0 && !isOnlyAiring ? texts.alreadyAiring(airingCount) : '') + co2Note + airing + warmNote;
     };
 
+    const subtitle = escapeHtml(settings.subtitle || (isOneRoom ? texts.subtitleRoom : texts.subtitle));
+    const titleLines = (settings.showTitle ? `<div class="title">${title}</div>` : '') +
+      (settings.showSubtitle ? `<div class="subtitle">${subtitle}</div>` : '');
     const head = `
-      <div class="head">
-        <div>
-          <div class="title">${title}</div>
-          <div class="subtitle">${texts.subtitle}</div>
-        </div>
+      <div class="head${titleLines ? '' : ' untitled'}">
+        ${titleLines ? `<div>${titleLines}</div>` : ''}
         <div class="outside"${entityLink(outdoor.id)}>
           <div class="caps">${outdoor.isWeather ? texts.outsideWeather : texts.outside}</div>
           <div class="outval">${oneDecimal(outdoor.absolute)} g/m³ <span>· ${temperatureText(outdoor.temperature)} · ${texts.pct(rounded(outdoor.humidity))}</span></div>
@@ -822,20 +1014,32 @@
     const values = rooms.map((room) => room.absolute).concat(outdoor.absolute).filter((value) => !isNaN(value));
     const scaleMax = Math.max(14, ...values);
     const percentOfScale = (value) => (isNaN(value) ? 0 : value / scaleMax * 100).toFixed(1);
+    const co2Scale = Math.max(2500, ...ranking.filter((room) => room.isCo2Reason).map((room) => room.co2.value));
+    const percentOfCo2 = (value) => (value / co2Scale * 100).toFixed(1);
+    const gainOf = (room) => (room.isCo2Reason
+      ? `<span class="gain s${room.level}" title="${texts.co2Goal}">CO₂ ${rounded(room.co2.value)} → &lt; ${Math.min(settings.co2.enoughBelow, settings.co2.above)}</span>`
+      : `<span class="gain s${room.level}" title="${texts.afterTitle}">${texts.pct(rounded(room.humidity))} → ${texts.downTo} ${texts.pct(rounded(room.humidityAfter))}</span>`);
+    // In the tile of a single room: the value now is right above it.
+    const goalOf = (room) => (room.isCo2Reason
+      ? `<span class="gain s${room.level}" title="${texts.co2Goal}">→ &lt; ${Math.min(settings.co2.enoughBelow, settings.co2.above)} ppm</span>`
+      : `<span class="gain s${room.level}" title="${texts.afterTitle}">→ ${texts.downTo} ${texts.pct(rounded(room.humidityAfter))}</span>`);
+    const fillOf = (room) => (room.isCo2Reason ? percentOfCo2(room.co2.value) : percentOfScale(room.absolute));
+    const markOf = (room) => (room.isCo2Reason ? percentOfCo2(OUTDOOR_CO2) : percentOfScale(outdoor.absolute));
     const rankingLine = (room, index) => `
-      <div class="line"${entityLink(room.id)}>
+      <div class="line"${tileEntity(room)}>
         <div class="lhead">
           <span class="lname">${index + 1}. ${escapeHtml(room.name)} ${badges(room)}${room.level === LEVEL_URGENT ? ` <span class="tag">${texts.urgent}</span>` : ''}</span>
-          <span class="gain s${room.level}">−${oneDecimal(room.absolute - outdoor.absolute)} g/m³ ${texts.possible}</span>
+          ${gainOf(room)}
         </div>
-        <div class="bar"><div class="fill s${room.level}" style="width:${percentOfScale(room.absolute)}%"></div><div class="mark" style="left:${percentOfScale(outdoor.absolute)}%"></div></div>
-        <div class="small">${texts.inside} ${texts.pct(rounded(room.humidity))}${trendArrow(room)} · ${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}${room.isHeating ? ` · <span class="note">${texts.heatOn}</span>` : ''}</div>
+        <div class="bar"><div class="fill s${room.level}" style="width:${fillOf(room)}%"></div><div class="mark" style="left:${markOf(room)}%"></div></div>
+        <div class="small">${texts.inside} ${texts.pct(rounded(room.humidity))}${trendArrow(room)} · ${oneDecimal(room.absolute)} g/m³${room.humidityLevel >= LEVEL_AIR ? ` (−${oneDecimal(room.absolute - outdoor.absolute)} ${texts.possible})` : ''} · ${roomTemperature(room)}${room.isHeating ? ` · <span class="note">${texts.heatOn}</span>` : ''}</div>
       </div>`;
-    const rankingPanel = count === 0 ? '' : `
+    // One room needs no ranking, its tile shows what airing can achieve.
+    const rankingPanel = count === 0 || isOneRoom ? '' : `
       <div class="panel ranking">
         <div class="ptitle">${texts.ranking}</div>
         ${ranking.map(rankingLine).join('')}
-        <div class="legend"><span class="markkey"></span>${texts.marker}</div>
+        <div class="legend"><span class="markkey"></span>${ranking.some((room) => room.isCo2Reason) ? texts.markerBoth : texts.marker}</div>
       </div>`;
 
     const closePanel = roomsToClose.length === 0 ? '' : `
@@ -851,17 +1055,22 @@
       </div>`;
 
     // --- The house ---
+    // If airing is pointless in every room, the text next to the big number
+    // says so once instead of every tile.
+    const showPointless = !(count === 0 && model.isPointlessForAll);
     const tile = (room) => `
-      <div class="tile s${room.level}"${entityLink(room.id)}>
+      <div class="tile s${room.level}${room.isCo2Reason ? ' byco2' : ''}"${tileEntity(room)}>
         <div class="tname">${escapeHtml(room.name)}</div>
-        <div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}</div>
-        <div class="small">${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}</div>${room.hoursAbove !== null ? `
-        <div class="note since">${texts.since(room.hoursAbove, room.limit)}</div>` : ''}${closeReasons(room) ? `
-        <div class="why">${texts.close}: ${closeReasons(room)}</div>` : ''}${badges(room)}
+        ${room.isCo2Reason ? `${co2Value(room)}
+        <div class="small"><span>${texts.pct(rounded(room.humidity))}${trendArrow(room)}</span><span> · ${oneDecimal(room.absolute)} g/m³</span><span> · ${roomTemperature(room)}</span></div>` : `<div class="tval${room.co2 ? ' withco2' : ''}">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${showPointless ? shutIcon(room) : ''}${goodCo2(room)}</div>
+        <div class="small">${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}</div>`}${isOneRoom && room.level >= LEVEL_AIR ? `
+        <div class="goal">${goalOf(room)}</div>` : ''}${showPointless && room.isAiringPointless ? `
+        <div class="note pointless">${texts.pointless}</div>` : ''}${closeReasons(room) ? `
+        <div class="why">${texts.close}: ${closeReasons(room)}</div>` : ''}${badges(room, false, sinceNote(room))}
       </div>`;
     const floorHtml = floors.map((floor) => `
         <div class="floor">
-          <div class="caps">${escapeHtml(floor.name)}</div>
+          ${floorName(floor)}
           <div class="tiles">${floor.rooms.map(tile).join('')}</div>
         </div>`).join('');
     const legendChip = (level, text) => `<span class="chip"><span class="dot s${level}"></span>${text}</span>`;
@@ -874,12 +1083,16 @@
       urgentAbove: settings.urgentAbove,
       airingMinutes: airingMinutes,
       airingIsAutomatic: model.airingIsAutomatic,
+      longMinutes: model.longMinutes,
       fanMinutes: settings.fanMinutes,
       coolBelow: settings.coolBelow
     }) +
+      texts.ruleAfter +
+      texts.rulePointless(oneDecimal(settings.minDifference / 2)) +
       (settings.trendThreshold > 0 ? texts.ruleTrend(settings.trendThreshold, TREND_MINUTES) : '') +
       (settings.dewPointMargin > 0 ? texts.ruleDew(settings.dewPointMargin) : '') +
-      (settings.humidHours > 0 ? texts.ruleSince(settings.humidHours) : '');
+      (settings.humidHours > 0 ? texts.ruleSince(settings.humidHours) : '') +
+      (rooms.some((room) => room.co2) ? texts.ruleCo2(settings.co2) : '');
 
     // Twice in the page, only one is visible: below the house or, on a tablet
     // in landscape, below the ranking (aside).
@@ -888,13 +1101,13 @@
     const house = `
       <div class="panel house">
         <div class="phead">
-          <div class="ptitle">${texts.house}</div>
+          ${hasFloors || hasRoof || !isOneRoom ? `<div class="ptitle">${hasFloors || hasRoof ? texts.house : texts.flat}</div>` : ''}
           <div class="chips">${legendChip(LEVEL_URGENT, texts.st3)}${legendChip(LEVEL_AIR, texts.st2)}${legendChip(LEVEL_WATCH, texts.st1)}${legendChip(LEVEL_OK, texts.st0)}</div>
         </div>
-        <div class="floors">
-        <svg viewBox="0 0 600 46" preserveAspectRatio="none" class="roof"><path d="M4 44 L300 4 L596 44" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>
+        <div class="${frameClass}"><div class="floors">
+        ${roof}
         ${floorHtml}
-        </div>
+        </div></div>
         ${rulesBlock('')}${hint}
       </div>`;
 
@@ -965,14 +1178,18 @@
     .ctile { cursor: pointer; border-radius: 10px; padding: 6px 8px; border: 1px solid; min-width: 0; }
     .ctile .tname { font-size: 12px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
     .ctile .tval { font-size: 20px; }
+    .ctile .gas { display: none; }
+    .ctile .ppm { font-size: 11px; }
     .ctile .tval .trend { font-size: 15px; margin-left: 3px; }
     .ctile .badges { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 2px 0 0; }
     .ctile .win { font-size: 11px; gap: 2px; }
     .ctile .win ha-icon { --mdc-icon-size: 15px; width: 15px; height: 15px; }
     .wrap { max-width: 1216px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
     .head { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: flex-end; }
+    .head.untitled { justify-content: flex-end; }
     .title { font-size: 38px; font-weight: 700; letter-spacing: -0.5px; line-height: 1.1; }
-    .subtitle { font-size: 15px; color: var(--lc-muted); margin-top: 6px; }
+    .subtitle { font-size: 15px; color: var(--lc-muted); }
+    .title + .subtitle { margin-top: 6px; }
     .caps { font-size: 12px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--lc-muted); }
     .outside { cursor: pointer; background: var(--lc-blue-bg); border: 1px solid var(--lc-blue-bd); border-radius: 14px; padding: 12px 18px; }
     .outval { font-size: 17px; font-weight: 600; color: var(--lc-blue); margin-top: 2px; }
@@ -992,7 +1209,8 @@
     .phead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
     .line { cursor: pointer; display: flex; flex-direction: column; gap: 7px; }
     .lhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-    .lname { font-size: 15px; font-weight: 600; }
+    .lname { font-size: 15px; font-weight: 600; min-width: 0; }
+    .line .badges { flex-wrap: wrap; row-gap: 2px; }
     .gain { font-size: 14px; font-weight: 600; white-space: nowrap; }
     .tag { font-size: 11px; font-weight: 600; color: var(--lc-orange); border: 1px solid var(--lc-s3-bd); border-radius: 8px; padding: 1px 7px; margin-left: 6px; }
     .bar { position: relative; height: 10px; border-radius: 5px; background: var(--lc-line); }
@@ -1005,14 +1223,27 @@
     .chip { display: flex; align-items: center; gap: 6px; }
     .dot { width: 12px; height: 12px; border-radius: 4px; border: 1px solid; }
     .roof { width: 100%; height: 46px; display: block; }
+    .roof svg { position: relative; width: 100%; height: 100%; display: block; overflow: visible; }
     .roof path { stroke: var(--lc-roof); }
-    .floors { display: contents; }
+    .gable { display: none; }
+    .frame { container: lc-house / inline-size; min-width: 0; gap: inherit; }
+    .chouse { display: flex; flex-direction: column; gap: 10px; }
+    /* Compact view: always the flat roof of the tablet layout, whatever the size steps below say. */
+    .cwrap .roof { width: 100%; height: 28px; margin: -2px 0; }
+    .cwrap .roof path { vector-effect: non-scaling-stroke; stroke-width: 3px; }
+    .floors { display: flex; flex-direction: column; gap: inherit; }
     .floor { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--lc-line); }
     .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
     .tile { cursor: pointer; border-radius: 14px; padding: 14px; border: 1px solid; }
     .tname { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tval { font-size: 28px; font-weight: 700; line-height: 1.2; }
     .tval span { font-size: 13px; font-weight: 500; }
+    /* CO₂ next to the humidity and the values of a CO₂ tile: one line only,
+       what does not fit is left out instead of making the tile higher. */
+    .withco2, .byco2 .tval, .byco2 .small { display: flex; flex-wrap: wrap; align-items: baseline; align-content: flex-start; overflow: hidden; height: 1.2em; }
+    .byco2 .small { line-height: 1.35; height: 1.35em; }
+    .withco2 > span, .byco2 .tval > span, .byco2 .small > span { white-space: pre; }
+    .tval .airq { margin-left: auto; padding-left: 4px; font-size: 12px; font-weight: 400; color: var(--lc-muted); }
     .tval .trend { font-size: 20px; font-weight: 700; margin-left: 6px; color: var(--lc-soft); }
     .small .trend { font-weight: 700; margin-left: 3px; color: var(--lc-soft); }
     .rule { font-size: 12px; line-height: 1.5; color: var(--lc-muted); margin-top: 8px; }
@@ -1025,11 +1256,17 @@
     .win.close { color: var(--lc-red); }
     .why { font-size: 12px; font-weight: 600; color: var(--lc-red); }
     .note { font-size: 12px; font-weight: 600; color: var(--lc-soft); }
-    .note.since { color: var(--lc-orange); margin-top: 2px; }
+    .note.since { color: var(--lc-orange); white-space: nowrap; }
+    .note.pointless { color: var(--lc-blue); margin-top: 2px; }
+    .tval .shut { display: inline-flex; vertical-align: middle; margin-left: 6px; color: var(--lc-blue); }
+    .shut svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    /* The tiles say it in words; the icon stands in where space is tight. */
+    .tile .shut { display: none; }
     .tile .why { margin-top: 4px; }
     .cold { font-weight: 600; color: var(--lc-red); }
     .win.heat { color: var(--lc-orange); }
     .tile .badges { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; }
+    .symbols { display: flex; flex-wrap: wrap; align-items: center; gap: inherit; }
     .closepanel { border-color: var(--lc-red-bd); }
     .win ha-icon { display: flex; --mdc-icon-size: 18px; width: 18px; height: 18px; margin: 0; color: inherit; }
     .s0 { --bg: var(--lc-s0-bg); --bd: var(--lc-s0-bd); --fg: var(--lc-s0-fg); }
@@ -1039,13 +1276,14 @@
     .tile, .ctile, .dot { background: var(--bg); border-color: var(--bd); }
     .tval, .gain { color: var(--fg); }
     .fill { background: var(--bd); }
-    @media (max-width: 559px) { ha-card { padding: 16px; } .title { font-size: 30px; } .count { font-size: 64px; } }
+    @media (max-width: 559px) { ha-card { padding: 16px; } .title { font-size: 30px; } .count { font-size: 64px; } .withco2 .airq { font-size: 11px; padding-left: 0; } .withco2 .trend { margin-left: 3px; } }
     /* Desktop: a little denser than the phone, so the house fits Full HD. */
     @media (min-width: 560px) {
       ha-card { padding: 20px; }
       .wrap { gap: 18px; }
       .title { font-size: 30px; }
-      .subtitle { font-size: 14px; margin-top: 3px; }
+      .subtitle { font-size: 14px; }
+      .title + .subtitle { margin-top: 3px; }
       .outside { border-radius: 12px; padding: 8px 14px; }
       .outval { font-size: 16px; }
       .cols { gap: 18px; }
@@ -1072,7 +1310,8 @@
       .wrap { gap: 12px; }
       .head { gap: 12px; align-items: center; }
       .title { font-size: 24px; }
-      .subtitle { font-size: 13px; margin-top: 2px; }
+      .subtitle { font-size: 13px; }
+      .title + .subtitle { margin-top: 2px; }
       .outside { border-radius: 10px; padding: 6px 12px; }
       .outval { font-size: 15px; margin-top: 0; }
       .cols { gap: 12px; }
@@ -1139,6 +1378,8 @@
       .tiles { grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 6px; }
       .tile { padding: 4px 8px; min-width: 0; }
       .tile .badges { margin-top: 1px; }
+      .tile .note.pointless { display: none; }
+      .tile .shut { display: inline-flex; margin-left: 4px; }
     }
     /* Landscape: always two columns, even with the sidebar open. */
     @media (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
@@ -1186,16 +1427,16 @@
       .floor { font-size: 11px; padding-bottom: 4px; }
       .roof { height: 22px; font-size: 11px; }
       .tile { padding: 3px 7px; }
-      .tile .small { display: none; }
+      .tile:not(.byco2) .small, .tval .airq, .tval .gas { display: none; }
       .tname { font-size: 12px; }
       .tval { font-size: 18px; }
-      .note.since { font-size: 11px; margin-top: 0; }
+      .note.since { font-size: 11px; }
       .tile .badges { gap: 0 8px; margin-top: 0; }
       .tile .win { font-size: 11px; }
     }
     /* Narrow tablets in portrait (e.g. 600 x 960). */
     @media (min-width: 560px) and (max-width: 740px) and (orientation: portrait) {
-      .tile .small, .line .badges, .tag, .ranking .legend { display: none; }
+      .tile:not(.byco2) .small, .tval .airq, .tval .gas, .line .badges, .tag, .ranking .legend { display: none; }
       .tile { padding: 3px 7px; }
       .tile .badges { gap: 0 8px; margin-top: 0; }
       .floor { font-size: 11px; padding-bottom: 4px; }
@@ -1212,6 +1453,44 @@
         .floors { display: grid; grid-template-columns: fit-content(180px) minmax(0, 1fr); column-gap: 10px; row-gap: inherit; }
         .floor { grid-column: 1 / -1; grid-template-columns: subgrid; }
         .roof { grid-column: 2; width: 100%; margin-left: 0; }
+      }
+    }
+    /* A single floor has no name, so its rooms take the whole width. */
+    .unnamed .floors, .unnamed .floor { display: flex; flex-direction: column; align-items: stretch; }
+    .unnamed .roof { width: 100%; margin-left: 0; }
+    .unnamed .floor { border-bottom: 0; padding-bottom: 0; }
+    /* The house: walls and ceilings are borders of the floors, stacked without
+       a gap, so nothing has to be measured. Only where the tiles keep enough
+       width; a phone shows the roof alone, and so does house: roof everywhere. */
+    @container lc-house (min-width: 420px) {
+      .roofed .roof { position: relative; pointer-events: none; height: 36px; width: calc(100% + 16px); margin: 0 -8px; }
+      .roofed .roof path { vector-effect: non-scaling-stroke; stroke-width: 5px; stroke-linecap: round; }
+      .outlined .floors, .outlined .chouse { row-gap: 0; }
+      .outlined .roof { margin-bottom: -5px; }
+      .outlined .gable { display: block; position: absolute; inset: 2px 29px 0; background: var(--lc-bg); clip-path: polygon(50% 0, 100% calc(100% - 4px), 100% 100%, 0 100%, 0 calc(100% - 4px)); }
+      .outlined .floor, .outlined .cfloor { margin: 0 18px; padding: 8px 10px 10px; background: var(--lc-bg); border: solid var(--lc-roof); border-width: 0 3px 1.5px; }
+      .outlined .cfloor { padding: 5px 6px 7px; }
+      .outlined .floor:last-of-type, .outlined .cfloor:last-of-type { border-bottom-width: 3px; padding-bottom: 10px; }
+      .outlined .ctiles { grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); }
+      .outlined .ctile { padding: 6px 4px 6px 6px; }
+      /* Floor names beside the rooms: the walls go around the rooms only. */
+      @media (min-width: 560px) and (max-width: 1100px) and (orientation: portrait), (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
+        .outlined .floor, .outlined .floor:last-of-type { margin: 0; padding: 0; border: 0; background: none; }
+        .outlined .tiles { align-self: stretch; margin: 0 18px; padding: 5px 8px; background: var(--lc-bg); border: solid var(--lc-roof); border-width: 0 3px 1.5px; }
+        .outlined .floor:last-of-type .tiles { border-bottom-width: 3px; padding-bottom: 7px; }
+      }
+      @media (min-width: 1100px) and (min-height: 740px) and (max-height: 930px) and (orientation: landscape) { .roofed .floors .roof { height: 44px; } }
+      @media (min-width: 760px) and (max-height: 650px) and (orientation: landscape), (min-width: 560px) and (max-width: 740px) and (orientation: portrait) {
+        .roofed .floors .roof { height: 24px; }
+        .outlined .gable { inset: 2px 23px 0; }
+        .outlined .tiles { grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); margin: 0 12px; padding: 3px 5px; }
+        .outlined .roof + .floor .tiles { padding-top: 7px; }
+      }
+      /* A flat: walls all around, no roof. */
+      .walls .floor, .walls .cfloor { margin: 0; padding-top: 10px; border-top-width: 3px; }
+      @media (min-width: 560px) and (max-width: 1100px) and (orientation: portrait), (min-width: 760px) and (max-height: 930px) and (orientation: landscape) {
+        .walls .floor { padding-top: 0; }
+        .walls .tiles { margin: 0; padding-top: 7px; border-top-width: 3px; }
       }
     }
   `;
@@ -1414,10 +1693,16 @@
   };
   const labelField = (name) => ({ name: name, selector: { label: { multiple: true } } });
   const entityField = (name, domain) => ({ name: name, selector: { entity: { domain: domain } } });
-  const section = (name, schema) => ({ name: name, type: 'expandable', flatten: true, expanded: false, schema: schema });
-  const EDITOR_SCHEMA = [
-    { name: 'title', selector: { text: {} } },
-    { name: 'compact', selector: { boolean: {} } },
+  const section = (name, schema, expanded) => ({ name: name, type: 'expandable', flatten: true, expanded: Boolean(expanded), schema: schema });
+  const editorSchema = (texts) => [
+    section('sec_look', [
+      { name: 'title', selector: { text: {} } },
+      { name: 'show_title', selector: { boolean: {} } },
+      { name: 'subtitle', selector: { text: {} } },
+      { name: 'show_subtitle', selector: { boolean: {} } },
+      { name: 'compact', selector: { boolean: {} } },
+      { name: 'house', selector: { select: { mode: 'dropdown', options: HOUSE_MODES.map((mode) => ({ value: mode, label: texts['house_' + mode] })) } } }
+    ], true),
     section('sec_labels', [
       labelField('labels_room'),
       labelField('labels_basement'),
@@ -1442,6 +1727,7 @@
       numberField('min_difference', 10, 0.1, 'g/m³'),
       entityField('min_difference_entity', 'input_number'),
       numberField('airing_enough_minutes', 240, 1, 'min'),
+      { name: 'longer_if_urgent', selector: { boolean: {} } },
       numberField('fan_enough_minutes', 240, 1, 'min'),
       numberField('clearly_drier_above', 10, 0.1, 'g/m³'),
       numberField('trend_threshold', 50, 1),
@@ -1449,6 +1735,11 @@
       numberField('warmer_outside_above', 20, 0.5, '°C'),
       numberField('dew_point_margin', 10, 0.5, 'K'),
       numberField('humid_hours', 48, 1, 'h')
+    ]),
+    section('sec_co2', [
+      numberField('co2_above', 5000, 50, 'ppm'),
+      numberField('co2_urgent_above', 10000, 50, 'ppm'),
+      numberField('co2_enough_below', 5000, 50, 'ppm')
     ])
   ];
 
@@ -1488,7 +1779,7 @@
         this._form.computeLabel = (field) => texts[field.name] || field.name;
         this._form.addEventListener('value-changed', (ev) => this._valueChanged(ev));
         this._form.hass = this._hass;
-        this._form.schema = EDITOR_SCHEMA;
+        this._form.schema = editorSchema(texts);
         this.appendChild(this._form);
       }
       const data = Object.assign({}, DEFAULTS, this._config);
@@ -1521,6 +1812,6 @@
 
   // For the tests in Node.js.
   if (typeof module === 'object' && module.exports) {
-    module.exports = { buildHtml: buildHtml, buildModel: buildModel, mergeEditorValue: mergeEditorValue, absoluteHumidity: absoluteHumidity, DEFAULTS: DEFAULTS, TEXT: TEXT, VERSION: VERSION };
+    module.exports = { buildHtml: buildHtml, buildModel: buildModel, mergeEditorValue: mergeEditorValue, absoluteHumidity: absoluteHumidity, editorSchema: editorSchema, EDITOR_TEXT: EDITOR_TEXT, DEFAULTS: DEFAULTS, TEXT: TEXT, VERSION: VERSION };
   }
 })();

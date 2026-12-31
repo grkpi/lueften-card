@@ -61,10 +61,25 @@
     hass.states['climate.bad'] = { state: 'heat', attributes: {} };
     hass.entities['climate.bad'] = { area_id: 'bad', labels: [] };
   }
+  if (/co2/.test(location.search)) {
+    // CO₂ sensors: Wohnzimmer worth airing, Kind 2 good
+    [['wohnzimmer', 1450], ['kind_2', 780]].forEach(function (s) {
+      hass.states['sensor.co2_' + s[0]] = { state: String(s[1]), attributes: { device_class: 'carbon_dioxide', unit_of_measurement: 'ppm' } };
+      hass.entities['sensor.co2_' + s[0]] = { area_id: s[0], labels: [] };
+    });
+  }
+  if (/wohnung|zimmer/.test(location.search)) {
+    // ?wohnung = flat without floors, ?zimmer = one room only, ?dach = bungalow
+    var keep = /zimmer/.test(location.search) ? ['kind_1'] : ['bad_og', 'kind_1', 'kind_2', 'k_che', 'wohnzimmer'];
+    Object.values(hass.areas).forEach(function (a) { a.floor_id = null; });
+    Object.values(hass.devices).forEach(function (d) {
+      if (keep.indexOf(d.area_id) < 0 && !(d.labels || []).some(function (l) { return /aussen|outdoor/.test(l); })) d.labels = [];
+    });
+  }
   var c = document.createElement('lueften-card');
   var compact = /kompakt/.test(location.search);
   if (compact) document.getElementById('target').style.maxWidth = '460px';
-  c.setConfig({ type: 'custom:lueften-card', min_difference_entity: 'input_number.luften_mindestabstand', compact: compact });
+  c.setConfig({ type: 'custom:lueften-card', min_difference_entity: 'input_number.luften_mindestabstand', compact: compact, house: /dach/.test(location.search) ? 'full' : 'auto' });
   // Stand-in for the history: humidity 60 min ago (for the trend arrow)
   // Stand-in for the long-term statistics: hourly means, some rooms above the limit for a while
   var hoursAbove = { 'sensor.r3_h': 5, 'sensor.r4_h': 168, 'sensor.bad_h': 4, 'sensor.kinder_h': 9 };
