@@ -68,9 +68,18 @@
       hass.entities['sensor.co2_' + s[0]] = { area_id: s[0], labels: [] };
     });
   }
+  if (/nurco2/.test(location.search)) {
+    // ?nurco2 = these two rooms have only a CO₂ sensor, Wohnzimmer with temperature
+    Object.values(hass.devices).forEach(function (d) { if (d.area_id === 'wohnzimmer' || d.area_id === 'kind_2') d.labels = []; });
+    hass.entities['sensor.co2_kind_2'].labels = hass.entities['sensor.co2_wohnzimmer'].labels = ['raumklima'];
+    hass.devices.dco2 = { area_id: 'wohnzimmer', labels: [], name: 'CO₂' };
+    hass.entities['sensor.co2_wohnzimmer'].device_id = 'dco2';
+    hass.states['sensor.co2_t'] = { state: '21', attributes: { device_class: 'temperature', unit_of_measurement: '°C' } };
+    hass.entities['sensor.co2_t'] = { device_id: 'dco2', labels: [] };
+  }
   if (/wohnung|zimmer/.test(location.search)) {
     // ?wohnung = flat without floors, ?zimmer = one room only, ?dach = bungalow
-    var keep = /zimmer/.test(location.search) ? ['kind_1'] : ['bad_og', 'kind_1', 'kind_2', 'k_che', 'wohnzimmer'];
+    var keep = /zimmer/.test(location.search) ? (/nurco2/.test(location.search) ? [] : ['kind_1']) : ['bad_og', 'kind_1', 'kind_2', 'k_che', 'wohnzimmer'];
     Object.values(hass.areas).forEach(function (a) { a.floor_id = null; });
     Object.values(hass.devices).forEach(function (d) {
       if (keep.indexOf(d.area_id) < 0 && !(d.labels || []).some(function (l) { return /aussen|outdoor/.test(l); })) d.labels = [];

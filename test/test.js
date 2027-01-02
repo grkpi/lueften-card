@@ -408,6 +408,55 @@ const twoTiles = co2Home(1450, null, 'wohn');
 twoTiles.states = Object.assign({ 'sensor.wand_h': { state: '60', attributes: { device_class: 'humidity' } } }, twoTiles.states);
 twoTiles.entities['sensor.wand_h'] = { area_id: 'wohn', labels: ['wandklima'] };
 ok(co2Rooms(twoTiles).map((room) => room.id).join() === 'sensor.wohn_h', 'co2: room sensor before wall sensor');
+
+// A room with only a CO₂ sensor: needs a climate label, no humidity sensor
+const co2Only = (value, options) => {
+  const o = options || {};
+  const home = co2Home(value, o.device ? 'dco2' : null, o.area === undefined ? 'garten' : o.area);
+  home.entities['sensor.co2'].labels = o.labels || ['raumklima'];
+  if (o.device) {
+    home.devices.dco2 = { area_id: 'garten', labels: [], name: 'CO₂-Sensor' };
+    home.states['sensor.co2_t'] = { state: String(o.device), attributes: { device_class: 'temperature', unit_of_measurement: '°C' } };
+    home.entities['sensor.co2_t'] = { device_id: 'dco2', labels: [] };
+  }
+  return home;
+};
+const co2OnlyRooms = (home, config) => card.buildModel(home, config || {}, now).rooms.filter((room) => room.isCo2Only);
+const gardenName = sampleData('de', now).areas.garten.name;
+ok(co2OnlyRooms(co2Only(1450)).map((room) => room.name + room.level).join() === gardenName + '2', 'co2 only: a labelled sensor makes its own room');
+ok(co2OnlyRooms(co2Only(1450, { labels: [] })).length === 0 && co2OnlyRooms(co2Only(1450, { labels: ['wandklima'] })).length === 0, 'co2 only: no tile without a room label');
+ok(co2OnlyRooms(co2Only(1450, { area: 'wohn' })).length === 0 && co2Rooms(co2Only(1450, { area: 'wohn' })).length === 1, 'co2 only: a humidity sensor in the area keeps its tile, no second one');
+ok(co2OnlyRooms(co2Only(1450), { co2_above: 0 }).length === 0, 'co2 only: 0 switches it off');
+ok([700, 1450, 2300].map((value) => co2OnlyRooms(co2Only(value))[0].level).join() === '0,2,3', 'co2 only: same limits');
+const secondCo2 = co2Only(900);
+secondCo2.states['sensor.co2b'] = { state: '1700', attributes: { device_class: 'carbon_dioxide' } };
+secondCo2.entities['sensor.co2b'] = { area_id: 'garten', labels: ['raumklima'] };
+ok(co2OnlyRooms(secondCo2).length === 1 && co2OnlyRooms(secondCo2)[0].co2.value === 1700, 'co2 only: two sensors in one area share a tile, the highest value counts');
+const co2OnlyTile = (home) => tile(card.buildHtml(home, {}, now), gardenName);
+ok(co2OnlyTile(co2Only(700)).includes('700<span class="ppm">') && !/%|g\/m³|–|NaN|bringt nichts/.test(co2OnlyTile(co2Only(700))), 'co2 only: a good value is the big number, no empty humidity');
+ok(co2OnlyTile(co2Only(700, { device: 21 })).includes('21 °C'), 'co2 only: temperature from the same device');
+ok(co2OnlyTile(co2Only('unavailable')).includes('–<span class="ppm">'), 'co2 only: a dash without a value');
+const co2OnlyHtml = card.buildHtml(co2Only(1450), {}, now);
+ok(co2OnlyHtml.includes('CO₂ 1450 → &lt; 800') && !co2OnlyHtml.includes('NaN') && !/Ohne Temperatur/.test(co2OnlyHtml), 'co2 only: in the ranking, no complaint about the temperature');
+ok(!card.buildHtml(co2Only(1450), { compact: true }, now).includes('NaN') && card.buildHtml(co2Only(1450), { compact: true }, now).includes('1450<span class="ppm">'), 'co2 only: compact view');
+const noArea = co2OnlyRooms(co2Only(1450, { area: null }));
+ok(noArea.length === 1 && noArea[0].co2.value === 1450 && /Ohne Bereich/.test(card.buildHtml(co2Only(1450, { area: null }), {}, now)), 'co2 only: without an area it is shown and pointed out');
+// Humidity and CO₂ in one labelled device that has no area yet
+const combined = co2Only(1450, { area: null, labels: [] });
+combined.devices.dcombi = { area_id: null, labels: ['raumklima'], name: 'Combi' };
+combined.entities['sensor.co2'].device_id = 'dcombi';
+combined.states['sensor.combi_h'] = { state: '50', attributes: { device_class: 'humidity' } };
+combined.entities['sensor.combi_h'] = { device_id: 'dcombi', labels: [] };
+const combinedRooms = () => card.buildModel(combined, {}, now).rooms.filter((room) => room.name === 'Combi');
+ok(combinedRooms().length === 1 && !combinedRooms()[0].isCo2Only && combinedRooms()[0].co2.value === 1450, 'co2: a combined sensor without an area keeps one tile with both values');
+combined.states['sensor.other_co2'] = { state: '2500', attributes: { device_class: 'carbon_dioxide' } };
+combined.entities['sensor.other_co2'] = { area_id: null, labels: ['raumklima'] };
+ok(combinedRooms()[0].co2.value === 1450 && co2OnlyRooms(combined).length === 1, 'co2: without an area, sensors of different devices stay apart');
+const justCo2 = co2Only(1450);
+Object.values(justCo2.devices).forEach((device) => { if (!device.labels.includes('aussenklima')) device.labels = []; });
+Object.entries(justCo2.entities).forEach(([id, entity]) => { if (id !== 'sensor.co2') entity.labels = []; });
+ok(card.buildModel(justCo2, {}, now).rooms.length === 1 && card.buildHtml(justCo2, {}, now).includes('Lohnt sich Lüften gerade?') && !card.buildHtml(justCo2, {}, now).includes('NaN'), 'co2 only: works as the only room');
+
 // CO₂ in the card: good value small, too much CO₂ is the big number and comes first
 const co2Html = (value, area, config) => card.buildHtml(co2Home(value, null, area), config || {}, now);
 const goodAir = co2Html(780, 'wohn');

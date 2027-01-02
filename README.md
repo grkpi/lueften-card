@@ -4,16 +4,17 @@
 comparing the absolute humidity indoors and outdoors.
 [Continue in English](#english)
 
-Die Karte zeigt, in welchen Räumen Lüften gerade etwas bringt. Sie vergleicht
-die absolute Feuchte innen mit der Außenluft. Lüften empfiehlt sie nur, wenn
-draußen trockenere Luft ist. Mit einem CO₂-Sensor meldet sie auch verbrauchte
-Luft. Alle Angaben holt sie aus Home Assistant: Etagen,
-Bereiche (Räume) und Label.
+Die Karte zeigt, in welchen Räumen Lüften gerade etwas bringt. Ist es drinnen zu
+feucht, vergleicht sie die absolute Feuchte mit der Außenluft und rät nur zum
+Lüften, wenn es draußen trockener ist. Mit einem CO₂-Sensor meldet sie auch
+verbrauchte Luft, dann unabhängig von der Feuchte.
 
-Ein Raum erscheint in der Übersicht durch seinen Feuchtesensor: Sobald dieser
-ein Label trägt und einem Bereich zugeordnet ist, erscheint der Raum in der Karte.
-Für den Vergleich mit draußen braucht jeder Raum außerdem einen
-Temperatursensor.
+Räume, Etagen und Messwerte holt sie aus Home Assistant. Sie passt für ein ganzes
+Haus, eine Wohnung oder ein einzelnes Zimmer.
+
+Für jeden Raum reicht ein Sensor: entweder einer für Temperatur und Luftfeuchte
+oder einer für CO₂. Sobald er ein Label und einen Bereich hat, erscheint der Raum
+auf der Karte.
 
 ![Lüften Card am Desktop](https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-desktop.png)
 
@@ -25,9 +26,11 @@ Temperatursensor.
 Für den ersten Raum reichen **ein Sensor, ein Label und ein Bereich**.
 
 Der Sensor ist ein **Raumsensor für Temperatur und Luftfeuchte**
-(Thermo-Hygrometer), wie es ihn günstig für Zigbee, Bluetooth, WLAN oder Matter gibt. Er muss schon in
-Home Assistant eingebunden sein und dort beide Werte liefern: **Temperatur** und
-**Luftfeuchtigkeit**.
+(Thermo-Hygrometer), wie es ihn günstig für Zigbee, Bluetooth, WLAN oder Matter
+gibt. Er muss schon in Home Assistant eingebunden sein und dort beide Werte
+liefern: **Temperatur** und **Luftfeuchtigkeit**.
+
+Du hast nur einen CO₂-Sensor? Dann nimm ihn in Schritt 3 statt des Raumsensors.
 
 1. Karte installieren (Abschnitt 1).
 2. **Einstellungen → Bereiche, Labels & Zonen → Labels**: das Label
@@ -104,7 +107,8 @@ Karten-Editor auswählen.
 
 ## 4. Geräte mit Label versehen
 
-**Das braucht jeder Raum:** einen Raumsensor für Temperatur und Luftfeuchte.
+**Das braucht jeder Raum:** einen Raumsensor für Temperatur und Luftfeuchte oder
+einen CO₂-Sensor.
 
 **Das kannst du ergänzen, wenn du es hast:**
 
@@ -112,7 +116,7 @@ Karten-Editor auswählen.
 |---|---|---|
 | Außensensor | genauere Werte für draußen | Aussenklima |
 | Fenster- oder Türkontakt | wie lange gelüftet wird und wann du schließen kannst | open2outside |
-| CO₂-Sensor | wann die Luft verbraucht ist | keins |
+| CO₂-Sensor | wann die Luft verbraucht ist | keins; ohne Raumsensor: Raumklima |
 | Lüfter, z. B. im Bad | dass er läuft und wie lange | Lüfter |
 | Dunstabzugshaube nach draußen | dass sie läuft und wie lange | Lüfter (am Helfer) |
 | Luftentfeuchter | dass er gerade trocknet | Entfeuchter |
@@ -186,16 +190,22 @@ Entität statt dem Gerät.
 
 ### CO₂-Sensor
 
-**Das brauchst du:** einen CO₂-Sensor in einem Raum, der schon durch einen
-Raumsensor auf der Karte steht.
+**Das brauchst du:** einen CO₂-Sensor, der in Home Assistant einen Wert in ppm
+liefert.
 
-**Das tust du:** nur den Bereich eintragen, ein Label ist nicht nötig. Ob der
-Sensor stimmt, zeigt eine Probe an der frischen Luft: Dort sollte er etwa 420 bis
-450 ppm anzeigen.
+**Das tust du:** den Bereich eintragen. Ob du auch ein Label brauchst, hängt vom
+Raum ab:
+
+- Der Raum steht schon durch einen Raumsensor auf der Karte: **kein Label** nötig.
+- Der Raum hat keinen Raumsensor: dem CO₂-Sensor das Label **Raumklima** geben.
+
+Ob der Sensor stimmt, zeigt eine Probe an der frischen Luft: Dort sollte er etwa
+420 bis 450 ppm anzeigen.
 
 **Das siehst du:** Ist die Luft gut, steht der Wert klein neben der Feuchte. Ab
 1000 ppm wird er zur großen Zahl in der Kachel, und die Karte rät zum Lüften.
-Mehr dazu unter [Regeln](#regeln).
+Ohne Raumsensor ist der CO₂-Wert immer die große Zahl. Mehr dazu unter
+[Regeln](#regeln).
 
 **Sonderfälle:** Hat ein Raum mehrere Kacheln, steht der Wert in der Kachel
 desselben Geräts, sonst nicht beim Wandsensor. Misst der CO₂-Sensor auch die
@@ -403,7 +413,8 @@ braucht keinen Bereich.
   Dauer („5 h“, „2 T“).
 
 Tippen auf eine Kachel, eine Zeile der Rangliste oder die Außenreferenz öffnet
-den Verlauf des Feuchtesensors, bei zu viel CO₂ den des CO₂-Sensors.
+den Verlauf des Feuchtesensors. Bei zu viel CO₂ und in Räumen ohne Feuchtesensor
+ist es der Verlauf des CO₂-Sensors.
 
 ## Einstellungen in YAML
 
@@ -453,15 +464,16 @@ in `TEXT` und `EDITOR_TEXT` in `dist/lueften-card.js`.
 
 ## English
 
-The card shows in which rooms airing out helps right now. It compares the
-absolute humidity inside with the outside air. It only recommends airing out
-when the air outside is drier. With a CO₂ sensor it also reports stale air. It
-takes everything from Home Assistant:
-floors, areas (rooms) and labels.
+The card shows in which rooms airing out helps right now. If it is too humid
+inside, it compares the absolute humidity with the outside air and only recommends
+airing out when it is drier outside. With a CO₂ sensor it also reports stale air,
+regardless of the humidity.
 
-A room appears on the card through its humidity sensor: as soon as that sensor
-carries a label and is assigned to an area, the room shows up on the card. For
-the comparison with outside, each room also needs a temperature sensor.
+It takes rooms, floors and readings from Home Assistant. It works for a whole house,
+a flat or a single room.
+
+One sensor per room is enough: either one for temperature and humidity or one for
+CO₂. As soon as it has a label and an area, the room appears on the card.
 
 ![Lüften Card on a desktop](https://raw.githubusercontent.com/grkpi/lueften-card/main/docs/vorschau-desktop.png)
 
@@ -476,6 +488,8 @@ The sensor is a **room sensor for temperature and humidity** (thermo-hygrometer)
 available at low cost for Zigbee, Bluetooth, Wi-Fi or Matter. It has to be set up
 in Home Assistant already and provide both values there: **temperature** and
 **humidity**.
+
+You only have a CO₂ sensor? Then use it in step 3 instead of the room sensor.
 
 1. Install the card (section 1).
 2. **Settings → Areas, labels & zones → Labels**: create the label **Room
@@ -549,7 +563,7 @@ Other labels can be chosen in the card editor.
 
 ### 4. Put labels on devices
 
-**Every room needs:** a room sensor for temperature and humidity.
+**Every room needs:** a room sensor for temperature and humidity, or a CO₂ sensor.
 
 **You can add these if you have them:**
 
@@ -557,7 +571,7 @@ Other labels can be chosen in the card editor.
 |---|---|---|
 | Outdoor sensor | more accurate outdoor values | Outdoor climate |
 | Window or door contact | how long a room has been aired and when you can close the window | open2outside |
-| CO₂ sensor | when the air is stale | none |
+| CO₂ sensor | when the air is stale | none; without a room sensor: Room climate |
 | Fan, e.g. in the bathroom | that it is running and for how long | Exhaust fan |
 | Cooker hood that extracts to the outside | that it is running and for how long | Exhaust fan (on the helper) |
 | Dehumidifier | that it is drying right now | Dehumidifier |
@@ -632,15 +646,20 @@ entity instead of on the device.
 
 #### CO₂ sensor
 
-**What you need:** a CO₂ sensor in a room that is already on the card through a
-room sensor.
+**What you need:** a CO₂ sensor that provides a value in ppm in Home Assistant.
 
-**What you do:** only enter the area, no label is needed. A test in fresh air shows
-whether the sensor is right: there it should read about 420 to 450 ppm.
+**What you do:** enter the area. Whether you also need a label depends on the room:
+
+- The room is already on the card through a room sensor: **no label** needed.
+- The room has no room sensor: give the CO₂ sensor the label **Room climate**.
+
+A test in fresh air shows whether the sensor is right: there it should read about
+420 to 450 ppm.
 
 **What you see:** if the air is good, the value appears small next to the humidity.
 From 1000 ppm it becomes the big number on the tile, and the card recommends
-airing. More about this under [Rules](#rules).
+airing. Without a room sensor the CO₂ value is always the big number. More about
+this under [Rules](#rules).
 
 **Special cases:** if a room has several tiles, the value appears on the tile of
 the same device, otherwise not on the wall sensor. If the CO₂ sensor also measures
@@ -845,7 +864,8 @@ minimum difference can also come from a helper of type Number
   compact view shows an hourglass with the duration instead (“5 h”, “2 d”).
 
 Tapping a tile, a row of the ranking or the outdoor reference opens the
-history of the humidity sensor, or of the CO₂ sensor if there is too much CO₂.
+history of the humidity sensor. If there is too much CO₂, and in rooms without a
+humidity sensor, it is the history of the CO₂ sensor.
 
 ### Settings in YAML
 

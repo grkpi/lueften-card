@@ -10,7 +10,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
   const CARD = 'lueften-card';
   const EDITOR = 'lueften-card-editor';
 
@@ -138,7 +138,7 @@
       pct: (n) => `${n} %`,
       pctSign: ' %',
       rule: (p) => `Lüften lohnt ab ${p.room} % relativer Feuchte (Keller ${p.basement} %, Bäder ${p.bathroom} %, Wandsensoren ${p.wall} %), wenn der Raum mindestens ${p.minDifference} g/m³ feuchter ist als die Außenluft. Dringend ab ${p.urgentAbove} Punkten darüber. Tippen auf einen Raum zeigt den Verlauf. Das Fenstersymbol zeigt, wie lange dort schon gelüftet wird; ab ${p.airingMinutes} Minuten wird es orange${p.airingIsAutomatic ? ' (je nach Außentemperatur)' : ''}${p.longMinutes ? `, in einem dringenden Raum erst ab ${p.longMinutes}` : ''}. Das Lüftersymbol zeigt, wie lange ein elektrischer Lüfter läuft; ab ${p.fanMinutes} Minuten wird es orange. Rot heißt: Fenster schließen, draußen ist die Luft feuchter als drinnen${p.coolBelow > 0 ? ` oder der Raum ist nach der Lüftdauer unter ${p.coolBelow} °C abgekühlt` : ''}. Das Heizkörpersymbol zeigt: Bei offenem Fenster läuft im Raum die Heizung. Das Entfeuchtersymbol zeigt einen laufenden Luftentfeuchter.`,
-      eNoRooms: 'Kein Feuchtesensor trägt eines der Klima-Labels.',
+      eNoRooms: 'Kein Feuchte- oder CO₂-Sensor trägt eines der Klima-Labels.',
       eNoOutside: 'Kein Feuchtesensor trägt das Außen-Label, und keine Wetter-Entität liefert Feuchte und Temperatur.',
       eNoOutsideTemp: 'Zum Außensensor wurde keine Temperatur gefunden.',
       eNoArea: 'Ohne Bereich',
@@ -208,7 +208,7 @@
       pct: (n) => `${n}%`,
       pctSign: '%',
       rule: (p) => `Airing out is worthwhile above ${p.room}% relative humidity (basement ${p.basement}%, bathrooms ${p.bathroom}%, wall sensors ${p.wall}%) if the room holds at least ${p.minDifference} g/m³ more moisture than the outside air. Urgent from ${p.urgentAbove} points above that. Tap a room to see its history. The window icon shows how long the room has been aired; it turns orange after ${p.airingMinutes} minutes${p.airingIsAutomatic ? ' (depending on the outdoor temperature)' : ''}${p.longMinutes ? `, in an urgent room only after ${p.longMinutes}` : ''}. The fan icon shows how long an electric fan has been running; it turns orange after ${p.fanMinutes} minutes. Red means: close the window, the air outside holds more moisture than inside${p.coolBelow > 0 ? ` or the room has cooled below ${p.coolBelow} °C after the airing time` : ''}. The radiator icon shows that the heating in the room is on while a window is open. The dehumidifier icon shows a running dehumidifier.`,
-      eNoRooms: 'No humidity sensor carries one of the climate labels.',
+      eNoRooms: 'No humidity or CO₂ sensor carries one of the climate labels.',
       eNoOutside: 'No humidity sensor carries the outdoor label, and no weather entity provides humidity and temperature.',
       eNoOutsideTemp: 'No temperature was found for the outdoor sensor.',
       eNoArea: 'Without area',
@@ -675,6 +675,24 @@
       const type = roomTypes.find((candidate) => registry.hasLabel(id, candidate.labels));
       if (type) sensors.push({ id: id, type: type, area: registry.areaOf(id), humidity: stateNumber(id), temperature: temperatureOf(id) });
     });
+    // Tiles a CO₂ sensor can belong to: those of its area, or without an area
+    // those of the same device.
+    const tilesFor = (id) => {
+      const area = registry.areaOf(id);
+      const deviceId = registry.deviceIdOf(id);
+      return sensors.filter((sensor) => (area ? sensor.area === area
+        : !sensor.area && (sensor.id === id || (deviceId !== null && registry.deviceIdOf(sensor.id) === deviceId))));
+    };
+    // A CO₂ sensor with a climate label makes a room of its own where no
+    // humidity sensor does. Without a label it never adds a tile.
+    if (settings.co2.above > 0) {
+      const co2Types = roomTypes.filter((candidate) => !candidate.isWall);
+      groups.co2.forEach((id) => {
+        const type = co2Types.find((candidate) => registry.hasLabel(id, candidate.labels));
+        if (!type || tilesFor(id).length > 0) return;
+        sensors.push({ id: id, type: type, area: registry.areaOf(id), humidity: NaN, temperature: temperatureOf(id), isCo2Only: true });
+      });
+    }
     const sensorsPerArea = new Map();
     sensors.forEach((sensor) => sensorsPerArea.set(sensor.area, (sensorsPerArea.get(sensor.area) || 0) + 1));
 
@@ -710,15 +728,14 @@
     const co2BySensor = new Map();
     if (settings.co2.above > 0) {
       groups.co2.forEach((id) => {
-        const area = registry.areaOf(id);
-        const inArea = area ? sensors.filter((sensor) => sensor.area === area) : [];
-        if (inArea.length === 0) return;
+        const candidates = tilesFor(id);
+        if (candidates.length === 0) return;
         watched.add(id);
         const value = stateNumber(id);
         if (isNaN(value)) return;
         const deviceId = registry.deviceIdOf(id);
-        const owner = inArea.find((sensor) => deviceId && registry.deviceIdOf(sensor.id) === deviceId) ||
-          inArea.find((sensor) => !sensor.type.isWall) || inArea[0];
+        const owner = candidates.find((sensor) => deviceId && registry.deviceIdOf(sensor.id) === deviceId) ||
+          candidates.find((sensor) => !sensor.type.isWall) || candidates[0];
         const known = co2BySensor.get(owner.id);
         if (!known || known.value < value) co2BySensor.set(owner.id, { id: id, value: value });
       });
@@ -803,6 +820,7 @@
         dew: wallDewPoint(sensor),
         co2: co2,
         isCo2Reason: isTooMuch(co2),
+        isCo2Only: Boolean(sensor.isCo2Only),
         hoursAbove: hoursAboveLimit(means ? means[sensor.id] : null, sensor.humidity, sensor.type.limit, settings.humidHours, now)
       };
     });
@@ -837,7 +855,8 @@
       longMinutes: longMinutes,
       rooms: rooms,
       floors: floorList,
-      isPointlessForAll: rooms.length > 0 && rooms.every((room) => room.absolute - outdoor.absolute < pointlessBelow),
+      isPointlessForAll: rooms.some((room) => !room.isCo2Only) &&
+        rooms.every((room) => room.isCo2Only || room.absolute - outdoor.absolute < pointlessBelow),
       ranking: rooms.filter((room) => room.level >= LEVEL_AIR).sort((a, b) => (b.isCo2Reason - a.isCo2Reason) ||
         (a.isCo2Reason ? b.co2.value - a.co2.value : b.absolute - a.absolute)),
       watched: Array.from(watched)
@@ -899,12 +918,15 @@
     const sinceNote = (room) => (room.hoursAbove !== null
       ? `<span class="note since" title="${texts.since(room.hoursAbove, room.limit)}">${texts.sinceShort(room.hoursAbove)} > ${texts.pct(room.limit)}</span>` : '');
     const roomTemperature = (room) => (room.isCoolingDown ? `<span class="cold">${temperatureText(room.temperature)}</span>` : temperatureText(room.temperature));
+    const temperatureLine = (room) => (isNaN(room.temperature.value) ? '' : `<div class="small">${roomTemperature(room)}</div>`);
     const trendArrow = (room) => (room.trend ? `<span class="trend" title="${texts.trend(room.trend, TREND_MINUTES)}">${room.trend > 0 ? '↑' : '↓'}</span>` : '');
     const shutIcon = (room) => (room.isAiringPointless ? `<span class="shut" title="${texts.pointless}">${windowOffIcon}</span>` : '');
     // Too much CO₂ is the big number instead of the humidity, and a tap shows its history.
     const tileEntity = (room) => entityLink(room.isCo2Reason ? room.co2.id : room.id);
-    const co2Value = (room) => `<div class="tval">${rounded(room.co2.value)}<span class="ppm"> ppm</span><span class="gas"> CO₂</span></div>`;
-    const goodCo2 = (room) => (room.co2 && !room.isCo2Reason ? `<span class="airq" title="CO₂"${entityLink(room.co2.id)}>${rounded(room.co2.value)} ppm</span>` : '');
+    // Without a humidity sensor CO₂ is always the big number.
+    const showsCo2 = (room) => room.isCo2Reason || room.isCo2Only;
+    const co2Value = (room) => `<div class="tval">${room.co2 ? rounded(room.co2.value) : '–'}<span class="ppm"> ppm</span><span class="gas"> CO₂</span></div>`;
+    const goodCo2 = (room) => (room.co2 && !showsCo2(room) ? `<span class="airq" title="CO₂"${entityLink(room.co2.id)}>${rounded(room.co2.value)} ppm</span>` : '');
     const closeReasons = (room, coolText) => [room.isTooHumidOutside ? texts.whyHumid : '', room.isCoolingDown ? (coolText || texts.whyCool) : ''].filter(Boolean).join(', ');
 
     // --- Windows to close, one line per area ---
@@ -922,7 +944,7 @@
     else if (isNaN(outdoor.temperature.celsius)) problems.push(texts.eNoOutsideTemp);
     const listRooms = (label, list) => { if (list.length) problems.push(label + ': ' + list.map((room) => escapeHtml(room.name)).join(', ') + '.'); };
     listRooms(texts.eNoArea, rooms.filter((room) => !room.area));
-    listRooms(texts.eNoTemp, rooms.filter((room) => isNaN(room.temperature.celsius)));
+    listRooms(texts.eNoTemp, rooms.filter((room) => !room.isCo2Only && isNaN(room.temperature.celsius)));
     const hint = problems.length === 0 ? '' : `<div class="hint">${problems.join(' ')}</div>`;
 
     // A house has several floors, a flat has one or none, and there may be just
@@ -946,8 +968,8 @@
       const compactTile = (room) => `
         <div class="ctile s${room.level}"${tileEntity(room)} title="${escapeHtml(room.name)}">
           <div class="tname">${escapeHtml(room.name)}</div>
-          ${room.isCo2Reason ? `${co2Value(room)}
-          <div class="small">${texts.pct(rounded(room.humidity))}${trendArrow(room)}</div>` : `<div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${shutIcon(room)}</div>`}${badges(room, true)}
+          ${showsCo2(room) ? `${co2Value(room)}${room.isCo2Only ? temperatureLine(room) : `
+          <div class="small">${texts.pct(rounded(room.humidity))}${trendArrow(room)}</div>`}` : `<div class="tval">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${shutIcon(room)}</div>`}${badges(room, true)}
         </div>`;
       const compactFloors = floors.map((floor) => `
         <div class="cfloor">
@@ -989,7 +1011,7 @@
         (airingCount > 0 && !isOnlyAiring ? texts.alreadyAiring(airingCount) : '') + co2Note + airing + warmNote;
     };
 
-    const subtitle = escapeHtml(settings.subtitle || (isOneRoom ? texts.subtitleRoom : texts.subtitle));
+    const subtitle = escapeHtml(settings.subtitle || (isOneRoom || rooms.every((room) => room.isCo2Only) ? texts.subtitleRoom : texts.subtitle));
     const titleLines = (settings.showTitle ? `<div class="title">${title}</div>` : '') +
       (settings.showSubtitle ? `<div class="subtitle">${subtitle}</div>` : '');
     const head = `
@@ -1032,7 +1054,7 @@
           ${gainOf(room)}
         </div>
         <div class="bar"><div class="fill s${room.level}" style="width:${fillOf(room)}%"></div><div class="mark" style="left:${markOf(room)}%"></div></div>
-        <div class="small">${texts.inside} ${texts.pct(rounded(room.humidity))}${trendArrow(room)} · ${oneDecimal(room.absolute)} g/m³${room.humidityLevel >= LEVEL_AIR ? ` (−${oneDecimal(room.absolute - outdoor.absolute)} ${texts.possible})` : ''} · ${roomTemperature(room)}${room.isHeating ? ` · <span class="note">${texts.heatOn}</span>` : ''}</div>
+        <div class="small">${room.isCo2Only ? (isNaN(room.temperature.value) ? '' : `${texts.inside} ${roomTemperature(room)}`) : `${texts.inside} ${texts.pct(rounded(room.humidity))}${trendArrow(room)} · ${oneDecimal(room.absolute)} g/m³${room.humidityLevel >= LEVEL_AIR ? ` (−${oneDecimal(room.absolute - outdoor.absolute)} ${texts.possible})` : ''} · ${roomTemperature(room)}`}${room.isHeating ? `${room.isCo2Only && isNaN(room.temperature.value) ? '' : ' · '}<span class="note">${texts.heatOn}</span>` : ''}</div>
       </div>`;
     // One room needs no ranking, its tile shows what airing can achieve.
     const rankingPanel = count === 0 || isOneRoom ? '' : `
@@ -1059,10 +1081,10 @@
     // says so once instead of every tile.
     const showPointless = !(count === 0 && model.isPointlessForAll);
     const tile = (room) => `
-      <div class="tile s${room.level}${room.isCo2Reason ? ' byco2' : ''}"${tileEntity(room)}>
+      <div class="tile s${room.level}${showsCo2(room) ? ' byco2' : ''}"${tileEntity(room)}>
         <div class="tname">${escapeHtml(room.name)}</div>
-        ${room.isCo2Reason ? `${co2Value(room)}
-        <div class="small"><span>${texts.pct(rounded(room.humidity))}${trendArrow(room)}</span><span> · ${oneDecimal(room.absolute)} g/m³</span><span> · ${roomTemperature(room)}</span></div>` : `<div class="tval${room.co2 ? ' withco2' : ''}">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${showPointless ? shutIcon(room) : ''}${goodCo2(room)}</div>
+        ${showsCo2(room) ? `${co2Value(room)}${room.isCo2Only ? temperatureLine(room) : `
+        <div class="small"><span>${texts.pct(rounded(room.humidity))}${trendArrow(room)}</span><span> · ${oneDecimal(room.absolute)} g/m³</span><span> · ${roomTemperature(room)}</span></div>`}` : `<div class="tval${room.co2 ? ' withco2' : ''}">${rounded(room.humidity)}<span>${texts.pctSign}</span>${trendArrow(room)}${showPointless ? shutIcon(room) : ''}${goodCo2(room)}</div>
         <div class="small">${oneDecimal(room.absolute)} g/m³ · ${roomTemperature(room)}</div>`}${isOneRoom && room.level >= LEVEL_AIR ? `
         <div class="goal">${goalOf(room)}</div>` : ''}${showPointless && room.isAiringPointless ? `
         <div class="note pointless">${texts.pointless}</div>` : ''}${closeReasons(room) ? `
@@ -1640,7 +1662,8 @@
     }
 
     _loadData(model) {
-      const ids = model.rooms.map((room) => room.id);
+      // Trend and duration are about humidity.
+      const ids = model.rooms.filter((room) => !room.isCo2Only).map((room) => room.id);
       this._load(this._labels, 'label names', ['labels'], Infinity, requestLabelNames);
       if (model.settings.trendThreshold > 0) this._load(this._past, 'history', ids, PAST_INTERVAL, requestPast);
       if (model.settings.humidHours > 0) this._load(this._means, 'statistics', ids, MEANS_INTERVAL, requestMeans);
